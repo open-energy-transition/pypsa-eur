@@ -23,11 +23,17 @@ import logging
 from pathlib import Path
 from uuid import UUID
 
-from datarecord import Workspace
+from datarecord import Store, Workspace
+from datarecord.protocols import LayerData
 
 from scripts._helpers import configure_logging, set_scenario_config
 
 logger = logging.getLogger(__name__)
+
+
+def own_layer(store: Store, revision_id: str) -> LayerData:
+    """The rows revision `revision_id` of `store` adds, without its ancestry."""
+    return store.layer(UUID(revision_id)).sources[0]
 
 
 if __name__ == "__main__":
@@ -44,7 +50,7 @@ if __name__ == "__main__":
 
     ws = Workspace()
     store = ws.store(str(Path(snakemake.output.store).resolve()))
-    inputs = store.root(ws.at(snakemake.input.record))
+    inputs = store.commit(ws.at(snakemake.input.record), parent=None)
     revisions = {"inputs": inputs}
 
     sources = {
@@ -57,12 +63,12 @@ if __name__ == "__main__":
         )
     }
     first, first_ids = next(iter(sources.values()))
-    patch = inputs.child(first.layer(UUID(first_ids["patch"])))
+    patch = store.commit(own_layer(first, first_ids["patch"]), parent=inputs)
     revisions["patch"] = patch
     for mode, (source, ids) in sources.items():
-        revisions[mode] = inputs.child(source.layer(UUID(ids["results"])))
-        revisions[f"patch/{mode}"] = patch.child(
-            source.layer(UUID(ids["patch_results"]))
+        revisions[mode] = store.commit(own_layer(source, ids["results"]), parent=inputs)
+        revisions[f"patch/{mode}"] = store.commit(
+            own_layer(source, ids["patch_results"]), parent=patch
         )
 
     Path(snakemake.output.revisions).write_text(

@@ -69,12 +69,9 @@ existing_capacities:
 
 renewable:
   offwind-ac:
-    max_depth: false
+    max_depth:
   offwind-dc:
-    max_depth: false
-  offwind-float:
-    max_depth: false
-    min_depth: false
+    max_depth:
 
 clustering:
   keep_assets: true

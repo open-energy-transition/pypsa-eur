@@ -684,7 +684,7 @@
         },
         "keep_assets": {
           "default": false,
-          "description": "Keep every physical asset as its own component: skip the topology changes of `simplify_network`, keep power plants as individual units and add one extendable candidate per bus and technology. With `cluster_network: n_clusters: all` the network keeps its unsimplified topology; with a number of clusters, buses, lines and links are clustered as usual while each power plant stays its own unit at its cluster bus. Requires `simplify_network: to_substations: false`, a clustering algorithm other than `hac`, `foresight: perfect`, `electricity: everywhere_powerplants: []` and `electricity: estimate_renewable_capacities: expansion_limit: false`. The busmaps cluster a network simplified with the remaining `simplify_network` options, so set them as in the pre-aggregated run to compare with.",
+          "description": "Keep every physical asset as its own component: skip the topology changes of `simplify_network` other than `to_380`, keep power plants as individual units and add one extendable candidate per bus and technology. With `cluster_network: n_clusters: all` the network keeps its unsimplified topology; with a number of clusters, buses, lines and links are clustered as usual while each power plant stays its own unit at its cluster bus. Requires `simplify_network: to_substations: false`, a clustering algorithm other than `hac`, `foresight: perfect`, `electricity: everywhere_powerplants: []` and `electricity: estimate_renewable_capacities: expansion_limit: false`. The busmaps cluster a network simplified with the remaining `simplify_network` options, so set them as in the pre-aggregated run to compare with.",
           "type": "boolean"
         },
         "keep_assets_busmaps": {
@@ -3081,7 +3081,7 @@
         },
         "substation_only": {
           "default": true,
-          "description": "Whether to only consider substations for the spatial disaggregation of the per-country electricity demand data.",
+          "description": "Whether to only consider substations for the spatial disaggregation of the per-country electricity demand data. Ignored when `clustering.keep_assets` is enabled, because every bus keeps its own region.",
           "type": "boolean"
         },
         "distribution_key": {
@@ -12204,7 +12204,7 @@
         },
         "substation_only": {
           "default": true,
-          "description": "Whether to only consider substations for the spatial disaggregation of the per-country electricity demand data.",
+          "description": "Whether to only consider substations for the spatial disaggregation of the per-country electricity demand data. Ignored when `clustering.keep_assets` is enabled, because every bus keeps its own region.",
           "type": "boolean"
         },
         "distribution_key": {
@@ -14117,7 +14117,7 @@
         },
         "keep_assets": {
           "default": false,
-          "description": "Keep every physical asset as its own component: skip the topology changes of `simplify_network`, keep power plants as individual units and add one extendable candidate per bus and technology. With `cluster_network: n_clusters: all` the network keeps its unsimplified topology; with a number of clusters, buses, lines and links are clustered as usual while each power plant stays its own unit at its cluster bus. Requires `simplify_network: to_substations: false`, a clustering algorithm other than `hac`, `foresight: perfect`, `electricity: everywhere_powerplants: []` and `electricity: estimate_renewable_capacities: expansion_limit: false`. The busmaps cluster a network simplified with the remaining `simplify_network` options, so set them as in the pre-aggregated run to compare with.",
+          "description": "Keep every physical asset as its own component: skip the topology changes of `simplify_network` other than `to_380`, keep power plants as individual units and add one extendable candidate per bus and technology. With `cluster_network: n_clusters: all` the network keeps its unsimplified topology; with a number of clusters, buses, lines and links are clustered as usual while each power plant stays its own unit at its cluster bus. Requires `simplify_network: to_substations: false`, a clustering algorithm other than `hac`, `foresight: perfect`, `electricity: everywhere_powerplants: []` and `electricity: estimate_renewable_capacities: expansion_limit: false`. The busmaps cluster a network simplified with the remaining `simplify_network` options, so set them as in the pre-aggregated run to compare with.",
           "type": "boolean"
         },
         "keep_assets_busmaps": {

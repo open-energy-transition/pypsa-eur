@@ -2,13 +2,17 @@
 #
 # SPDX-License-Identifier: MIT
 
-"""Tests for selected helpers in scripts/add_electricity.py."""
+"""Tests for selected helpers in scripts/add_electricity.py and the renewables of scripts/add_existing_baseyear.py."""
 
+from types import SimpleNamespace
+
+import geopandas as gpd
 import numpy as np
 import pandas as pd
 import pypsa
 import pytest
 import xarray as xr
+from shapely.geometry import box
 
 from scripts.add_electricity import (
     assign_unit_dates,
@@ -23,7 +27,9 @@ from scripts.add_electricity import (
     last_active_horizon,
     load_and_aggregate_powerplants,
     reduce_candidate_potentials,
+    site_carriers,
 )
+from scripts.add_existing_baseyear import add_existing_renewables, offshore_shares
 from scripts.lib.validation.config.conventional import _EstimateEfficienciesConfig
 
 
@@ -219,23 +225,30 @@ def test_conventional_candidates():
     ]
 
 
-def test_reduce_candidate_potentials():
+def test_reduce_candidate_potentials_spills_excess_to_nearest_sites():
     n = pypsa.Network()
-    n.add("Bus", "b")
+    n.add(
+        "Bus",
+        ["a", "b", "c", "d"],
+        x=[0.0, 1.0, 5.0, 0.5],
+        y=50.0,
+        country=["BE", "BE", "BE", "NL"],
+    )
+    candidates = ["a 0 onwind", "b 0 onwind", "c 0 onwind", "d 0 onwind", "a 1 onwind"]
     n.add(
         "Generator",
-        ["b 0 onwind", "b 1 onwind", "b 0 onwind 7", "b 0 onwind estimate"],
-        bus="b",
+        [*candidates, "a 0 onwind 7", "a 0 onwind estimate"],
+        bus=["a", "b", "c", "d", "a", "a", "a"],
         carrier="onwind",
-        p_nom=[0.0, 0.0, 30.0, 80.0],
-        p_nom_max=[100.0, 100.0, np.inf, np.inf],
-        asset_status=["candidate", "candidate", "existing", "estimate"],
-        resource_class=[0, 1, 0, 0],
+        p_nom=[0.0] * 5 + [70.0, 80.0],
+        p_nom_max=[100.0, 30.0, 100.0, 100.0, 100.0, np.inf, np.inf],
+        asset_status=["candidate"] * 5 + ["existing", "estimate"],
+        resource_class=[0, 0, 0, 0, 1, 0, 0],
     )
 
     reduce_candidate_potentials(n, ["onwind"])
 
-    assert n.generators.p_nom_max[["b 0 onwind", "b 1 onwind"]].tolist() == [0.0, 100.0]
+    assert n.generators.p_nom_max[candidates].tolist() == [0.0, 0.0, 80.0, 100.0, 100.0]
 
 
 @pytest.mark.parametrize(
@@ -300,8 +313,15 @@ def test_cohort_build_years(horizons, expected):
     pd.testing.assert_series_equal(result, pd.Series(expected), check_names=False)
 
 
-def test_attach_renewable_estimates(monkeypatch):
-    """Missing capacity per cohort becomes one estimate per cohort, retired cohorts are dropped."""
+@pytest.mark.parametrize(
+    ("unit_p_nom", "unit_build_year", "expected"),
+    [
+        (10.0, 2015, {2010: 30.0, 2020: 30.0, 2024: 50.0}),
+        (40.0, 2005, {2020: 30.0, 2024: 50.0}),
+    ],
+)
+def test_attach_renewable_estimates(monkeypatch, unit_p_nom, unit_build_year, expected):
+    """Missing capacity per cohort becomes one estimate per cohort, a unit surplus covers later cohorts, retired cohorts are dropped."""
     additions = pd.DataFrame(
         [[20.0, 30.0, 40.0, 50.0]],
         index=pd.MultiIndex.from_tuples(
@@ -332,19 +352,207 @@ def test_attach_renewable_estimates(monkeypatch):
         "b 0 onwind unit",
         bus="b",
         carrier="onwind",
-        p_nom=10.0,
-        build_year=2015,
+        p_nom=unit_p_nom,
+        build_year=unit_build_year,
         lifetime=30.0,
         asset_status="existing",
     )
 
     attach_renewable_estimates(
-        n, 2024, {"Onshore": "onwind"}, ["BE"], [2030, 2040, 2050]
+        n, 2024, {"Onshore": "onwind"}, ["BE"], [2030, 2040, 2050], []
     )
 
     estimates = n.generators.query("asset_status == 'estimate'")
     assert estimates[["p_nom", "build_year"]].to_dict("index") == {
-        "b 0 onwind estimate-2010": {"p_nom": 30.0, "build_year": 2010},
-        "b 0 onwind estimate-2020": {"p_nom": 30.0, "build_year": 2020},
-        "b 0 onwind estimate-2024": {"p_nom": 50.0, "build_year": 2024},
+        f"b 0 onwind estimate-{year}": {"p_nom": p_nom, "build_year": year}
+        for year, p_nom in expected.items()
     }
+
+
+@pytest.mark.parametrize(
+    ("unit_carrier", "expected"),
+    [("offwind-ac", 30.0), ("offwind-dc", 30.0), ("onwind", 100.0)],
+)
+def test_attach_renewable_estimates_nets_all_sited_units(
+    monkeypatch, unit_carrier, expected
+):
+    """Additions of a sited carrier are netted against the units of every sited carrier."""
+    additions = pd.DataFrame(
+        [[100.0]],
+        index=pd.MultiIndex.from_tuples(
+            [("Offshore", "BE")], names=["Technology", "Country"]
+        ),
+        columns=pd.Index([2022], name="Year"),
+    )
+    monkeypatch.setattr(
+        "scripts.add_electricity.irena_additions", lambda *args: additions
+    )
+    n = pypsa.Network()
+    n.set_snapshots(range(2))
+    n.add("Bus", "b", country="BE")
+    n.add(
+        "Generator",
+        "b 0 offwind-ac",
+        bus="b",
+        carrier="offwind-ac",
+        p_nom_extendable=True,
+        p_nom_max=100.0,
+        p_max_pu=pd.Series([0.4, 0.6]),
+        lifetime=30.0,
+        resource_class=0,
+        asset_status="candidate",
+    )
+    n.add(
+        "Generator",
+        "b 0 unit",
+        bus="b",
+        carrier=unit_carrier,
+        p_nom=70.0,
+        build_year=2020,
+        lifetime=30.0,
+        asset_status="existing",
+    )
+
+    attach_renewable_estimates(
+        n,
+        2024,
+        {"Offshore": "offwind-ac"},
+        ["BE"],
+        [2030],
+        ["offwind-ac", "offwind-dc", "offwind-float"],
+    )
+
+    estimates = n.generators.query("asset_status == 'estimate'")
+    assert estimates.p_nom.sum() == pytest.approx(expected)
+
+
+SITE_RULES = {
+    "offwind-ac": {"max_depth": 60.0, "max_shore_distance": 30000.0},
+    "offwind-dc": {"max_depth": 60.0, "min_shore_distance": 30000.0},
+    "offwind-float": {"max_depth": 1000.0, "min_depth": 60.0},
+}
+
+
+def offshore_plants(shore_km: list[float], **columns) -> gpd.GeoDataFrame:
+    """Plants east of a shore at x = 0 in EPSG:3035, with `lon` and `lat`."""
+    plants = gpd.GeoDataFrame(
+        columns,
+        geometry=gpd.points_from_xy(
+            np.multiply(shore_km, 1e3), np.zeros(len(shore_km))
+        ),
+        crs=3035,
+    ).to_crs(4326)
+    plants[["lon", "lat"]] = plants.get_coordinates().to_numpy()
+    return plants
+
+
+def write_site_inputs(tmp_path, plants: gpd.GeoDataFrame, depth: float) -> dict:
+    """Write the country shape west of x = 0 and a GEBCO grid of `depth` around `plants`."""
+    shore = gpd.GeoDataFrame(geometry=[box(-1e5, -1e5, 0.0, 1e5)], crs=3035)
+    shore.to_crs(4326).to_file(tmp_path / "country_shapes.geojson")
+    lon, lat = plants.lon.mean(), plants.lat.mean()
+    xr.Dataset(
+        {"elevation": (("lat", "lon"), np.full((3, 3), -depth))},
+        coords={
+            "lat": lat + np.array([-1.0, 0.0, 1.0]),
+            "lon": lon + np.array([-1.0, 0.0, 1.0]),
+        },
+    ).to_netcdf(tmp_path / "gebco.nc")
+    return {
+        "gebco": tmp_path / "gebco.nc",
+        "country_shapes": tmp_path / "country_shapes.geojson",
+    }
+
+
+@pytest.mark.parametrize(
+    ("depth", "shore_km", "site_rules", "expected"),
+    [
+        (20.0, 10.0, SITE_RULES, "offwind-ac"),
+        (20.0, 50.0, SITE_RULES, "offwind-dc"),
+        (200.0, 10.0, SITE_RULES, "offwind-float"),
+        (2000.0, 10.0, SITE_RULES, "offwind-ac"),
+        (
+            200.0,
+            50.0,
+            {k: SITE_RULES[k] for k in ["offwind-ac", "offwind-dc"]},
+            "offwind-ac",
+        ),
+        (
+            200.0,
+            50.0,
+            {
+                k: {**v, "max_depth": False}
+                for k, v in SITE_RULES.items()
+                if k != "offwind-float"
+            },
+            "offwind-dc",
+        ),
+    ],
+)
+def test_site_carriers(tmp_path, depth, shore_km, site_rules, expected):
+    """A plant gets the first carrier admitting its depth and shore distance, else keeps its carrier."""
+    plant = offshore_plants(
+        [shore_km], Name=["farm"], Capacity=[100.0], carrier=["offwind-ac"]
+    )
+    smk_inputs = write_site_inputs(tmp_path, plant, depth)
+
+    assert site_carriers(plant, site_rules, smk_inputs).tolist() == [expected]
+
+
+@pytest.mark.parametrize(
+    ("country", "carrier", "expected"),
+    [
+        ("BE", "offwind-ac", {2015: 100.0, 2020: 100.0}),
+        ("BE", "offwind-dc", {2015: 300.0, 2020: 300.0}),
+        ("NL", "offwind-ac", {2020: 200.0}),
+        ("NL", "offwind-dc", {}),
+    ],
+)
+def test_add_existing_renewables_splits_offshore_by_units(
+    tmp_path, monkeypatch, country, carrier, expected
+):
+    """IRENA offshore additions follow the sited unit capacity per country; countries without units stay on offwind-ac."""
+    irena = pd.DataFrame(
+        {
+            "Technology": "Offshore",
+            "Country": ["BE", "BE", "NL", "NL"],
+            "Year": [2015, 2020, 2015, 2020],
+            "Capacity": [400.0, 800.0, 0.0, 200.0],
+        }
+    )
+    monkeypatch.setattr(
+        "scripts.add_existing_baseyear.pm.data.IRENASTAT",
+        lambda: SimpleNamespace(
+            powerplant=SimpleNamespace(convert_country_to_alpha2=lambda: irena)
+        ),
+    )
+    plants = offshore_plants(
+        [10.0, 50.0],
+        Name=["near", "far"],
+        Technology="Offshore",
+        Country="BE",
+        Capacity=[100.0, 300.0],
+    )
+    smk_inputs = write_site_inputs(tmp_path, plants, 20.0)
+    plants.drop(columns="geometry").to_csv(tmp_path / "powerplants.csv")
+    site_rules = {k: SITE_RULES[k] for k in ["offwind-ac", "offwind-dc"]}
+    n = pypsa.Network()
+    for c in ["BE", "NL"]:
+        n.add("Bus", f"{c}0 0", country=c)
+        for k in site_rules:
+            n.add("Generator", f"{c}0 0 0 {k}", bus=f"{c}0 0", carrier=k, p_nom_max=1e3)
+    df_agg = pd.DataFrame()
+
+    add_existing_renewables(
+        n,
+        pd.DataFrame({"lifetime": [30.0]}, index=["offwind"]),
+        df_agg,
+        ["BE", "NL"],
+        list(site_rules),
+        offshore_shares(
+            tmp_path / "powerplants.csv", ["BE", "NL"], site_rules, smk_inputs
+        ),
+    )
+
+    built = df_agg[(df_agg.Fueltype == carrier) & (df_agg.bus == f"{country}0 0")]
+    assert built.set_index("DateIn").Capacity.to_dict() == pytest.approx(expected)

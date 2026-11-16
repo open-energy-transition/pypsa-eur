@@ -27,7 +27,7 @@ the period networks, so every results layer has the shape of a
 perfect-foresight one.
 
 The script needs the `datarecord` pixi environment:
-`pixi run -e datarecord snakemake -call solve_datarecord`.
+`pixi run -e datarecord snakemake -c2 solve_datarecord`.
 """
 
 import json
@@ -38,7 +38,7 @@ import pandas as pd
 import pypsa
 from datarecord import RecordLike, WorkingRecord, Workspace
 from datarecord.store import Revision
-from datarecord.tools.pypsa import PyPSA
+from datarecord.tools.pypsa import PyPSA, PyPSACollection
 from duckdb import SQLExpression
 
 from scripts._helpers import configure_logging, set_scenario_config
@@ -157,7 +157,7 @@ def solve(inputs: Revision, mode: str, solving: dict, log_fn: str) -> Revision:
     if mode == "perfect":
         optimize(n, solving, log_fn)
         solved: pypsa.Network | pypsa.NetworkCollection = n
-        collection_dim = None
+        tool = PyPSA
         objective = n.objective
     else:
         periods = list(n.investment_periods) if mode == "myopic" else [int(mode[9:])]
@@ -170,17 +170,13 @@ def solve(inputs: Revision, mode: str, solving: dict, log_fn: str) -> Revision:
         solved = pypsa.NetworkCollection(
             members, index=pd.Index(periods, name="period")
         )
-        collection_dim = "period"
+        tool = PyPSACollection
         objective = sum(m.objective for m in members)
-    results = PyPSA.to_datarecord(
-        solved,
-        inputs.store.workspace.con,
-        results_only=True,
-        base=inputs.record,
-        collection_dim=collection_dim,
+    results = tool.to_datarecord(
+        solved, inputs.store.workspace.con, results_only=True, base=inputs.record
     )
     logger.info(f"{mode}: objective {objective:.6e}.")
-    return inputs.child(results)
+    return inputs.store.commit(results, parent=inputs)
 
 
 if __name__ == "__main__":
@@ -200,10 +196,10 @@ if __name__ == "__main__":
     solving = snakemake.params.solving
     ws = Workspace()
     store = ws.store(str(Path(snakemake.output.store).resolve()))
-    inputs = store.root(ws.at(snakemake.input.record))
+    inputs = store.commit(ws.at(snakemake.input.record), parent=None)
 
     results = solve(inputs, mode, solving, snakemake.log.solver)
-    patch = inputs.child(scenario_patch(inputs.record).edits)
+    patch = store.commit(scenario_patch(inputs.record))
     patch_results = solve(patch, mode, solving, snakemake.log.solver_patch)
 
     revisions = {

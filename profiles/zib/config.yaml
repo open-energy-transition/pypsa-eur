@@ -14,3 +14,4 @@ set-resources:
   cluster_electricity_demand: {mem_mb: 12000}
   compose_network: {mem_mb: 80000, runtime: 60, slurm_partition: high-mem}
   build_datarecord: {mem_mb: 48000, runtime: 120, slurm_partition: high-mem}
+  build_renewable_profiles: {mem_mb: 24000, runtime: 60, slurm_partition: high-mem}

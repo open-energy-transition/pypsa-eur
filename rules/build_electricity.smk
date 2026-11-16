@@ -627,7 +627,10 @@ rule build_electricity_demand_base:
         mem_mb=5000,
     params:
         distribution_key=config_provider("load", "distribution_key"),
-        substation_only=config_provider("load", "substation_only"),
+        substation_only=lambda w: (
+            config_provider("load", "substation_only")(w)
+            and not config_provider("clustering", "keep_assets")(w)
+        ),
     script:
         scripts("build_electricity_demand_base.py")
 

@@ -68,7 +68,7 @@ class LoadConfig(BaseModel):
     )
     substation_only: bool = Field(
         True,
-        description="Whether to only consider substations for the spatial disaggregation of the per-country electricity demand data.",
+        description="Whether to only consider substations for the spatial disaggregation of the per-country electricity demand data. Ignored when `clustering.keep_assets` is enabled, because every bus keeps its own region.",
     )
     distribution_key: _DistributionKeyConfig = Field(
         default_factory=_DistributionKeyConfig,

@@ -22,6 +22,20 @@ def get_compose_inputs(w):
     elec = cfg["electricity"]
     sector = cfg["sector"]
     import_carriers = sector["imports"]["price"] if sector["imports"]["enable"] else {}
+    site_offshore_units = any(
+        c.startswith("offwind") for c in elec["renewable_carriers"]
+    ) and (
+        (
+            cfg["clustering"]["keep_assets"]
+            and elec["estimate_renewable_capacities"]["enable"]
+            and elec["estimate_renewable_capacities"]["from_powerplantmatching"]
+        )
+        or (
+            not cfg["clustering"]["keep_assets"]
+            and foresight != "overnight"
+            and horizon == horizons[0]
+        )
+    )
 
     # Electricity-only inputs (always included)
     inputs = dict(
@@ -41,6 +55,12 @@ def get_compose_inputs(w):
             )
             or (foresight != "overnight" and horizon == horizons[0])
             else []
+        ),
+        gebco=(
+            ancient(rules.retrieve_gebco.output["gebco"]) if site_offshore_units else []
+        ),
+        country_shapes=(
+            resources("country_shapes.geojson") if site_offshore_units else []
         ),
         hydro_capacities=ancient("data/hydro_capacities.csv"),
         unit_commitment="data/unit_commitment.csv",

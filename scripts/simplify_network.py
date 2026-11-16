@@ -526,9 +526,13 @@ if __name__ == "__main__":
         n_reference, busmaps_reference = simplify(
             n.copy(), params, linetype_380, snakemake.input.admin_shapes
         )
+        if params.simplify_network["to_380"]:
+            n, trafo_map = simplify_network_to_380(n, linetype_380)
+        else:
+            trafo_map = n.buses.index.to_series()
         n, converter_map = remove_converters(n)
         relabel_dc_buses(n)
-        busmaps = [converter_map]
+        busmaps = [trafo_map, converter_map]
         regions_busmaps = busmaps
     else:
         n, busmaps = simplify(n, params, linetype_380, snakemake.input.admin_shapes)

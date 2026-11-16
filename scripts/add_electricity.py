@@ -1121,8 +1121,92 @@ def attach_hydro(
         )
 
 
+OFFSHORE_CARRIERS = ["offwind-ac", "offwind-dc", "offwind-float"]
+
+
+def offshore_site_rules(
+    renewable: dict[str, dict], carriers: Iterable[str]
+) -> dict[str, dict]:
+    """
+    Select the renewable config of the offshore carriers among `carriers`.
+
+    Parameters
+    ----------
+    renewable : dict[str, dict]
+        The renewable config by carrier.
+    carriers : Iterable[str]
+        The renewable carriers in the network.
+
+    Returns
+    -------
+    dict[str, dict]
+        The renewable config of each offshore carrier in `carriers`, in the
+        order of `OFFSHORE_CARRIERS`.
+    """
+    return {c: renewable[c] for c in OFFSHORE_CARRIERS if c in carriers}
+
+
+def site_carriers(
+    plants: gpd.GeoDataFrame, site_rules: dict[str, dict], smk_inputs: dict
+) -> pd.Series:
+    """
+    Assign each plant the first carrier whose site rules admit its location.
+
+    The site rules are those of `determine_availability_matrix`: the water depth
+    from GEBCO within `min_depth` and `max_depth`, and the distance to the
+    country shapes within `min_shore_distance` and `max_shore_distance`. A rule
+    that is unset does not apply. Plants that no carrier admits keep their
+    carrier.
+
+    Parameters
+    ----------
+    plants : gpd.GeoDataFrame
+        The plants with columns `carrier`, `Name`, `Capacity`, `lon` and `lat`.
+    site_rules : dict[str, dict]
+        The renewable config of each carrier, in order of preference.
+    smk_inputs : dict
+        The rule inputs with `gebco` and `country_shapes`.
+
+    Returns
+    -------
+    pd.Series
+        The carrier of each plant.
+    """
+    shore = gpd.read_file(smk_inputs["country_shapes"]).to_crs(3035).union_all()
+    elevation = xr.open_dataset(smk_inputs["gebco"]).elevation.sel(
+        lon=xr.DataArray(plants.lon.values),
+        lat=xr.DataArray(plants.lat.values),
+        method="nearest",
+    )
+    depth = pd.Series(-elevation.values, index=plants.index)
+    distance = plants.to_crs(3035).distance(shore)
+    admit = {
+        "max_depth": depth.le,
+        "min_depth": depth.gt,
+        "max_shore_distance": distance.le,
+        "min_shore_distance": distance.gt,
+    }
+    admits = pd.DataFrame(True, index=plants.index, columns=list(site_rules))
+    for carrier, rules in site_rules.items():
+        for key, test in admit.items():
+            if rules.get(key):
+                admits[carrier] &= test(rules[key])
+    rejected = ~admits.any(axis=1)
+    if rejected.any():
+        logger.warning(
+            f"No carrier of {list(site_rules)} admits the site of these plants; "
+            "they keep their carrier:\n"
+            + plants.loc[rejected, ["Name", "Capacity", "carrier"]]
+            .assign(depth=depth.round(1), shore_distance_km=distance.div(1e3).round(1))
+            .to_string()
+        )
+    return admits.idxmax(axis=1).where(~rejected, plants.carrier)
+
+
 def renewable_powerplants(
-    smk_inputs: dict, tech_map: dict[str, str]
+    smk_inputs: dict,
+    tech_map: dict[str, str],
+    site_rules: dict[str, dict] | None = None,
 ) -> dict[str, gpd.GeoDataFrame]:
     """
     Read renewable power plants and join them to the resource class regions.
@@ -1130,9 +1214,13 @@ def renewable_powerplants(
     Parameters
     ----------
     smk_inputs : dict
-        The rule inputs with `powerplants` and `class_regions_{carrier}`.
+        The rule inputs with `powerplants` and `class_regions_{carrier}`, and
+        `gebco` and `country_shapes` if `site_rules` is given.
     tech_map : dict[str, str]
         A dictionary mapping fuel types to carrier names.
+    site_rules : dict[str, dict], optional
+        The renewable config of each carrier, in order of preference. Plants
+        mapped to one of these carriers get the carrier of `site_carriers`.
 
     Returns
     -------
@@ -1144,14 +1232,17 @@ def renewable_powerplants(
     df["Fueltype"] = df.Fueltype.where(technology_b, df.Technology).replace(
         {"Solar": "PV"}
     )
+    df["carrier"] = df.Fueltype.map(tech_map)
+    df = df.dropna(subset="carrier")
+    df = gpd.GeoDataFrame(df, geometry=gpd.points_from_xy(df.lon, df.lat), crs=4326)
+    if site_rules:
+        sited = df.carrier.isin(site_rules)
+        df.loc[sited, "carrier"] = site_carriers(df[sited], site_rules, smk_inputs)
 
     plants = {}
-    for fueltype, carrier in tech_map.items():
+    for carrier, caps in df.groupby("carrier"):
         class_regions = gpd.read_file(smk_inputs.get(f"class_regions_{carrier}"))
-        df_fueltype = df.query("Fueltype == @fueltype")
-        geometry = gpd.points_from_xy(df_fueltype.lon, df_fueltype.lat)
-        caps = gpd.GeoDataFrame(df_fueltype, geometry=geometry, crs=4326)
-        joined = caps.sjoin(class_regions)
+        joined = caps.drop(columns="carrier").sjoin(class_regions)
         twice = joined.index.duplicated()
         if twice.any():
             logger.warning(
@@ -1250,9 +1341,13 @@ def attach_renewable_units(
     smk_inputs: dict,
     first_horizon: int,
     min_capacity: float,
+    site_rules: dict[str, dict],
 ) -> None:
     """
     Attach each renewable power plant as a fixed generator with the profile of its resource class.
+
+    Plants mapped to a carrier of `site_rules` get the first carrier whose site
+    rules admit their location (`site_carriers`).
 
     Parameters
     ----------
@@ -1261,13 +1356,18 @@ def attach_renewable_units(
     tech_map : dict[str, str]
         A dictionary mapping fuel types to carrier names.
     smk_inputs : dict
-        The rule inputs with `powerplants` and `class_regions_{carrier}`.
+        The rule inputs with `powerplants`, `class_regions_{carrier}`, `gebco`
+        and `country_shapes`.
     first_horizon : int
         The first planning horizon.
     min_capacity : float
         The capacity in MW below which plants are merged (`group_small_units`).
+    site_rules : dict[str, dict]
+        The renewable config of each carrier, in order of preference.
     """
-    for carrier, plants in renewable_powerplants(smk_inputs, tech_map).items():
+    for carrier, plants in renewable_powerplants(
+        smk_inputs, tech_map, site_rules
+    ).items():
         plants = plants.rename(columns=str.lower).assign(carrier=carrier)
         candidates = plants.bus + " " + plants.bin.astype(str) + " " + carrier
         candidates = nearest_candidates(n, plants, candidates, carrier)
@@ -1379,18 +1479,27 @@ def cohort_build_years(
 
 
 def attach_renewable_estimates(
-    n: pypsa.Network, year: int, tech_map: dict, countries: list, horizons: list
+    n: pypsa.Network,
+    year: int,
+    tech_map: dict,
+    countries: list,
+    horizons: list,
+    sited_carriers: list[str],
 ) -> None:
     """
     Attach the IRENASTAT capacities not covered by renewable units as fixed estimate generators.
 
     For each cohort of `cohort_build_years`, the missing capacity of a country
-    is the IRENASTAT additions minus the capacity of the units built in that
-    cohort. The missing capacity is distributed to the candidates of the
+    is the growth of the cumulative gap between the IRENASTAT additions and the
+    capacity of the units, up to and including that cohort. So units that
+    powerplantmatching dates earlier than IRENASTAT cover the shortfall of later
+    cohorts. The missing capacity is distributed to the candidates of the
     country with the heuristic `n.generators_t.p_max_pu.mean() * n.generators.p_nom_max`.
     Each estimate is named `{candidate} estimate-{build_year}`, is built in the
     last year of its cohort and has the lifetime of its candidate. Cohorts
-    that retire before the first horizon are dropped.
+    that retire before the first horizon are dropped. A carrier of
+    `sited_carriers` nets its additions against the units of all of them, as
+    `site_carriers` splits the units of one fuel type among them.
 
     Parameters
     ----------
@@ -1404,6 +1513,8 @@ def attach_renewable_estimates(
         The country codes to estimate capacities for.
     horizons : list
         The planning horizons.
+    sited_carriers : list[str]
+        The carriers among which `site_carriers` splits the units.
     """
     if not len(countries) or not len(tech_map):
         return
@@ -1415,10 +1526,12 @@ def attach_renewable_estimates(
     for ppm_technology, tech in tech_map.items():
         if ppm_technology not in additions.index.get_level_values("Technology"):
             continue
-        is_tech = n.generators.carrier == tech
+        unit_carriers = sited_carriers if tech in sited_carriers else [tech]
         is_candidate = n.generators.asset_status == "candidate"
-        candidates_i = n.generators.index[is_tech & is_candidate]
-        units_i = n.generators.index[is_tech & ~is_candidate]
+        candidates_i = n.generators.index[(n.generators.carrier == tech) & is_candidate]
+        units_i = n.generators.index[
+            n.generators.carrier.isin(unit_carriers) & ~is_candidate
+        ]
         lifetime = n.generators.lifetime[candidates_i].unique()
         if len(lifetime) != 1:
             raise ValueError(
@@ -1443,7 +1556,8 @@ def attach_renewable_estimates(
             .unstack(fill_value=0.0)
             .reindex(index=stats.index, columns=countries, fill_value=0.0)
         )
-        missing = (stats - existent).clip(lower=0.0)
+        gap = (stats - existent).cumsum().clip(lower=0.0).cummax()
+        missing = gap - gap.shift(fill_value=0.0)
         missing = missing[missing.index + lifetime > horizons[0]]
 
         share = dist[candidates_i].groupby(country[candidates_i]).transform(normed)
@@ -1477,9 +1591,37 @@ def attach_renewable_estimates(
         n.generators.loc[names, "asset_status"] = "estimate"
 
 
+def spill_to_neighbours(room: pd.Series, sites: gpd.GeoSeries) -> pd.Series:
+    """
+    Move the negative room of each site onto the positive room of its nearest sites.
+
+    Parameters
+    ----------
+    room : pd.Series
+        The potential minus the fixed capacity of each site.
+    sites : gpd.GeoSeries
+        The location of each site, in a projected CRS.
+
+    Returns
+    -------
+    pd.Series
+        The room of each site, at least zero.
+    """
+    room = room.copy()
+    for site in room.index[room < 0]:
+        for other in sites.distance(sites[site]).sort_values().index:
+            moved = min(room[other], -room[site]) if room[other] > 0 else 0.0
+            room[[other, site]] += [-moved, moved]
+    return room.clip(lower=0.0)
+
+
 def reduce_candidate_potentials(n: pypsa.Network, carriers: list) -> None:
     """
     Reduce the potential of renewable candidates by the capacity of fixed generators in their class.
+
+    Where the fixed capacity exceeds a candidate's potential, the excess reduces
+    the potential of the nearest candidates of the same carrier, resource class
+    and country (`spill_to_neighbours`).
 
     Parameters
     ----------
@@ -1493,9 +1635,15 @@ def reduce_candidate_potentials(n: pypsa.Network, carriers: list) -> None:
     fixed = gens.query("asset_status != 'candidate'")
     stem = fixed.bus + " " + fixed.resource_class.astype(int).astype(str)
     used = fixed.p_nom.groupby(stem + " " + fixed.carrier).sum()
-    n.generators.loc[candidates.index, "p_nom_max"] = (
-        candidates.p_nom_max - used.reindex(candidates.index, fill_value=0.0)
-    ).clip(lower=0.0)
+    room = candidates.p_nom_max - used.reindex(candidates.index, fill_value=0.0)
+    buses = n.buses.loc[candidates.bus]
+    sites = gpd.GeoSeries(
+        gpd.points_from_xy(buses.x, buses.y), index=candidates.index, crs=4326
+    ).to_crs(3035)
+    groups = [buses.country.values, candidates.carrier, candidates.resource_class]
+    n.generators.loc[candidates.index, "p_nom_max"] = room.groupby(
+        groups, dropna=False
+    ).transform(lambda r: spill_to_neighbours(r, sites[r.index]))
 
 
 def estimate_renewable_capacities(
@@ -1867,6 +2015,7 @@ def main(
     estimate_renewable_caps = params.electricity["estimate_renewable_capacities"]
     if keep_assets and estimate_renewable_caps["enable"]:
         tech_map = estimate_renewable_caps["technology_mapping"]
+        site_rules = offshore_site_rules(params.renewable, renewable_carriers)
         if estimate_renewable_caps["from_powerplantmatching"]:
             attach_renewable_units(
                 n,
@@ -1874,6 +2023,7 @@ def main(
                 inputs,
                 first_horizon,
                 params.clustering["keep_assets_min_capacity"],
+                site_rules,
             )
         if estimate_renewable_caps["from_irenastat"]:
             attach_renewable_estimates(
@@ -1882,6 +2032,7 @@ def main(
                 tech_map,
                 params.countries,
                 params.horizons,
+                list(site_rules),
             )
         reduce_candidate_potentials(n, sorted(renewable_carriers - {"hydro"}))
     elif estimate_renewable_caps["enable"]:

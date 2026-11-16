@@ -15,7 +15,7 @@ Custom constraints of `solve_network` are not exported: a solve of the record
 uses PyPSA's own math.
 
 The script needs the `datarecord` pixi environment:
-`pixi run -e datarecord snakemake -call build_datarecord`.
+`pixi run -e datarecord snakemake -c2 build_datarecord`.
 """
 
 import logging

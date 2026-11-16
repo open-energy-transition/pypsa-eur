@@ -10,7 +10,9 @@ Plant capacities and locations come from the
 [powerplantmatching](https://github.com/PyPSA/powerplantmatching) database,
 restricted to the modelled countries and filtered with the
 [pandas.query](https://pandas.pydata.org/pandas-docs/stable/reference/api/pandas.DataFrame.query.html)
-expression in `electricity.powerplants_filter`. Custom entries from a
+expression in `electricity.powerplants_filter`. Wind and solar plants outside
+Germany that powerplantmatching did not match to a GEM unit are dropped,
+since they duplicate GEM units under another name. Custom entries from a
 user-provided CSV can be added, filtered with `electricity.custom_powerplants`;
 for example `powerplants_filter: Country not in ['Germany']` together with
 `custom_powerplants: Country in ['Germany']` replaces the German fleet by custom
@@ -101,6 +103,20 @@ def replace_natural_gas_technology(df):
     }
     tech = df.Technology.replace(mapping).fillna("CCGT")
     return df.Technology.mask(df.Fueltype == "Natural Gas", tech)
+
+
+def drop_unmatched_renewables(ppl: pd.DataFrame) -> pd.DataFrame:
+    sources = ppl.projectID.map(set)
+    unmatched = (
+        ppl.Fueltype.isin(["Wind", "Solar"])
+        & (ppl.Country != "DE")
+        & sources.map({"GEM", "MASTR"}.isdisjoint)
+    )
+    logger.info(
+        "Dropping wind and solar plants without a GEM or MaStR match:\n"
+        f"{ppl.loc[unmatched, ['Name', 'Country', 'Technology', 'Capacity']].to_string()}"
+    )
+    return ppl[~unmatched]
 
 
 def replace_natural_gas_fueltype(df: pd.DataFrame) -> pd.Series:
@@ -208,6 +224,7 @@ if __name__ == "__main__":
     ppl_query = snakemake.params.powerplants_filter
     if isinstance(ppl_query, str):
         ppl.query(ppl_query, inplace=True)
+    ppl = drop_unmatched_renewables(ppl)
 
     # add carriers from own powerplant files:
     custom_ppl_query = snakemake.params.custom_powerplants

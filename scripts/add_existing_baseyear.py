@@ -10,8 +10,9 @@ renewable capacities from IRENA statistics are binned into installation-year
 groups and added as non-extendable assets with build year and remaining
 lifetime, so that they retire over the planning horizons. Renewable
 capacities per country are distributed across generators in proportion to
-their technical potential, and a share of solar capacity can be assigned to
-rooftop PV. For heating, the existing capacities of heat pumps, resistive
+their technical potential. Offshore capacities are first split among the
+offshore carriers in proportion to the sited powerplantmatching units of each
+country. A share of solar capacity can be assigned to rooftop PV. For heating, the existing capacities of heat pumps, resistive
 heaters and gas, oil and biomass boilers per region are spread over the
 grouping years assuming a constant installation rate in the past and added
 as links with the efficiencies of the respective heat system. Capacities
@@ -24,13 +25,19 @@ import re
 from types import SimpleNamespace
 
 import country_converter as coco
+import geopandas as gpd
 import numpy as np
 import pandas as pd
 import powerplantmatching as pm
 import pypsa
 import xarray as xr
 
-from scripts.add_electricity import cohort_build_years
+from scripts.add_electricity import (
+    OFFSHORE_CARRIERS,
+    cohort_build_years,
+    offshore_site_rules,
+    site_carriers,
+)
 from scripts.build_energy_totals import cartesian
 from scripts.definitions.heat_system import HeatSystem
 from scripts.prepare_sector_network import cluster_heat_buses, define_spatial
@@ -73,12 +80,60 @@ def add_build_year_to_new_assets(n: pypsa.Network, baseyear: int) -> None:
             c.dynamic[attr] = c.dynamic[attr].rename(columns=rename)
 
 
+def offshore_shares(
+    powerplants_file: str,
+    countries: list[str],
+    site_rules: dict[str, dict],
+    smk_inputs: dict,
+) -> pd.DataFrame:
+    """
+    Share of each offshore carrier in the offshore unit capacity of each country.
+
+    Units get their carrier from `site_carriers`. Countries without offshore
+    units assign all to the first carrier of `site_rules`.
+
+    Parameters
+    ----------
+    powerplants_file : str
+        Path to powerplants CSV file
+    countries : list
+        List of country codes to consider
+    site_rules : dict[str, dict]
+        The renewable config of each offshore carrier, in order of preference.
+    smk_inputs : dict
+        The rule inputs with `gebco` and `country_shapes`.
+
+    Returns
+    -------
+    pd.DataFrame
+        Shares indexed by country with a column per carrier of `site_rules`.
+    """
+    plants = pd.read_csv(powerplants_file, index_col=0).query(
+        "Technology == 'Offshore' and Country in @countries"
+    )
+    plants = gpd.GeoDataFrame(
+        plants.assign(carrier=next(iter(site_rules))),
+        geometry=gpd.points_from_xy(plants.lon, plants.lat),
+        crs=4326,
+    )
+    carrier = site_carriers(plants, site_rules, smk_inputs)
+    capacity = (
+        plants.Capacity.groupby([plants.Country, carrier])
+        .sum()
+        .unstack(fill_value=0.0)
+        .reindex(index=countries, columns=list(site_rules), fill_value=0.0)
+    )
+    capacity.loc[capacity.sum(axis=1) == 0, capacity.columns[0]] = 1.0
+    return capacity.div(capacity.sum(axis=1), axis=0)
+
+
 def add_existing_renewables(
     n: pypsa.Network,
     costs: pd.DataFrame,
     df_agg: pd.DataFrame,
     countries: list[str],
     renewable_carriers: list[str],
+    offshore: pd.DataFrame,
 ) -> None:
     """
     Add existing renewable capacities to conventional power plant data.
@@ -95,13 +150,18 @@ def add_existing_renewables(
         List of country codes to consider
     renewable_carriers: list
         List of renewable carriers in the network
+    offshore : pd.DataFrame
+        Share of each offshore carrier (columns) in the offshore additions of
+        each country (index), see `offshore_shares`
 
     Returns
     -------
     None
         Modifies df_agg in-place
     """
-    tech_map = {"solar": "PV", "onwind": "Onshore", "offwind-ac": "Offshore"}
+    tech_map = {"solar": "PV", "onwind": "Onshore"} | dict.fromkeys(
+        offshore.columns, "Offshore"
+    )
 
     irena = pm.data.IRENASTAT().powerplant.convert_country_to_alpha2()
     irena = irena.query("Country in @countries")
@@ -122,6 +182,8 @@ def add_existing_renewables(
         # calculate yearly differences
         df.insert(loc=0, value=0.0, column="1999")
         df = df.diff(axis=1).drop("1999", axis=1).clip(lower=0)
+        if carrier in offshore:
+            df = df.mul(offshore.loc[df.index, carrier], axis=0)
 
         # distribute capacities among generators potential (p_nom_max)
         gen_i = n.generators.query("carrier == @carrier").index
@@ -167,6 +229,8 @@ def add_power_capacities_installed_before_baseyear(
     renewable_carriers: list[str],
     spatial: SimpleNamespace,
     conventional: bool,
+    site_rules: dict[str, dict],
+    smk_inputs: dict,
     horizons: list[int] | None = None,
     solar_rooftop_ratio: float = 0.5,
 ) -> None:
@@ -198,6 +262,12 @@ def add_power_capacities_installed_before_baseyear(
     conventional: bool
         Whether to add conventional plants. Without sector coupling,
         `add_electricity` adds them, so only renewables are added here.
+    site_rules : dict[str, dict]
+        The renewable config of each offshore carrier in the network, in order
+        of preference. IRENA offshore additions are split among these carriers
+        by `offshore_shares`.
+    smk_inputs : dict
+        The rule inputs with `gebco` and `country_shapes` if `site_rules` is given.
     horizons: list[int], optional
         The planning horizons. If given, renewables are grouped into cohorts that
         retire between the same two horizons (`cohort_build_years`) instead of by
@@ -264,6 +334,11 @@ def add_power_capacities_installed_before_baseyear(
         n=n,
         countries=countries,
         renewable_carriers=renewable_carriers,
+        offshore=(
+            offshore_shares(powerplants_file, countries, site_rules, smk_inputs)
+            if site_rules
+            else pd.DataFrame(index=countries)
+        ),
     )
     # drop assets which are already phased out / decommissioned
     phased_out = df_agg[df_agg["DateOut"] < baseyear].index
@@ -346,8 +421,7 @@ def add_power_capacities_installed_before_baseyear(
         "solar": "solar",
         "solar rooftop": "solar-rooftop",
         "onwind": "onwind",
-        "offwind-ac": "offwind",
-    }
+    } | dict.fromkeys(OFFSHORE_CARRIERS, "offwind")
 
     for grouping_year, generator, resource_class in df.index:
         # capacity is the capacity in MW at each node for this
@@ -357,7 +431,7 @@ def add_power_capacities_installed_before_baseyear(
         suffix = "-ac" if generator == "offwind" else ""
         name_suffix = f" {generator}{suffix}-{grouping_year}"
         asset_i = capacity.index + name_suffix
-        if generator in ["solar", "solar rooftop", "onwind", "offwind-ac"]:
+        if generator in cost_key_dict:
             asset_i = capacity.index + " " + resource_class + name_suffix
             name_suffix = " " + resource_class + name_suffix
             cost_key = cost_key_dict[generator]
@@ -845,6 +919,8 @@ def main(
             renewable_carriers=renewable_carriers,
             spatial=spatial,
             conventional=options["enabled"],
+            site_rules=offshore_site_rules(params.renewable, renewable_carriers),
+            smk_inputs=inputs,
             horizons=params.horizons if params.foresight == "perfect" else None,
             solar_rooftop_ratio=params.existing_capacities["solar_rooftop_ratio"],
         )
