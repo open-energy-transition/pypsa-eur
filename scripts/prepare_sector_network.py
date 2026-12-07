@@ -33,7 +33,6 @@ from networkx.algorithms.connectivity.edge_augmentation import k_edge_augmentati
 from pypsa.geo import haversine_pts
 
 from scripts._helpers import (
-    generate_periodic_profiles,
     get,
     get_temporal_resolution,
 )
@@ -3594,25 +3593,14 @@ def add_heat(
 
     if options["retrofitting"]["WWHR_endogen"]:
         WWHR_costs = pd.read_csv(WWHR_costs_file, index_col=0)
-        heat_demand_shape = (
-            xr.open_dataset(hourly_heat_demand_total_file)
-            .to_dataframe()
-            .unstack(level=1)
-        )
 
-        name = "residential water"
-
-        hotwaterprofile = (
-            heat_demand_shape[name] / heat_demand_shape[name].sum()
-        ).multiply(pop_weighted_energy_totals[f"total {name}"]) * 1e6
+        # residential hot water demand as thermal energy service [MW],
+        # i.e. including heating efficiencies as for the heat loads
+        hotwaterprofile = heat_demand["residential water"]
 
         # 80% of hot water is used for showers
         # 35% is the assumed reduction of demand due to WWHR technology
-        WWHR_profile = generate_periodic_profiles(
-            dt_index=pd.date_range(freq="h", **params.snapshots, tz="UTC"),
-            nodes=hotwaterprofile.columns,
-            weekly_profile=0.8 * 0.35 * np.ones((24 * 7,)),
-        )
+        WWHR_saving = 0.8 * 0.35
 
         limit_WWHRS = get(options["reduce_hot_water_factor"], investment_year)
         logger.info(
@@ -3639,6 +3627,12 @@ def add_heat(
                 f = 1 - urban_fraction[node]
 
             node_name = " ".join(name.split(" ")[2::])
+
+            # savings follow the hot water demand profile (normalised to its peak)
+            WWHR_pu = (
+                WWHR_saving * hotwaterprofile[node] / hotwaterprofile[node].max()
+            ).to_frame(name=node)
+
             n.add(
                 "Generator",
                 [node],
@@ -3649,8 +3643,8 @@ def add_heat(
                 p_nom_max=limit_WWHRS
                 * f
                 * hotwaterprofile[node].max(),  # maximum energy savings
-                p_max_pu=pd.DataFrame(WWHR_profile[node]),
-                p_min_pu=pd.DataFrame(WWHR_profile[node]),
+                p_max_pu=WWHR_pu,
+                p_min_pu=WWHR_pu,
                 country=ct,
                 # convert costs Euro -> Euro/MW
                 capital_cost=WWHR_costs.loc[node].max() / hotwaterprofile[node].max(),

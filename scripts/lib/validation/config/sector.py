@@ -167,7 +167,7 @@ class _RetrofittingConfig(BaseModel):
     )
     WWHR_endogen: bool = Field(
         False,
-        description="Add waste water heat recovery systems (WWHRS) as an endogenous option to reduce residential hot water demand. The expansion is limited by `sector: reduce_hot_water_factor`.",
+        description="Add waste water heat recovery systems (WWHRS) as an endogenous option to reduce residential hot water demand. Savings follow the hot water demand profile (28% of the equipped demand), and the expansion is limited by `sector: reduce_hot_water_factor`.",
     )
     disaggregate_building_types: bool = Field(
         False,
@@ -659,7 +659,7 @@ class SectorConfig(BaseModel):
             2045: 0.4,
             2050: 0.6,
         },
-        description="Maximum share of residential hot water demand per planning horizon that can be reduced by waste water heat recovery systems (WWHRS), used if `sector: retrofitting: WWHR_endogen` is enabled. Limits the expansion of WWHRS.",
+        description="Maximum share of residential hot water demand per planning horizon that can be equipped with waste water heat recovery systems (WWHRS), used if `sector: retrofitting: WWHR_endogen` is enabled. WWHRS save 28% of the equipped hot water demand (80% used for showers x 35% recovered), so the maximum reduction of residential hot water demand is 0.28 x this factor.",
     )
 
     retrofitting: _RetrofittingConfig = Field(
