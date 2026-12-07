@@ -459,6 +459,22 @@ def add_load_balance_components(n, config, sign=1):
         )
 
 
+def add_noisy_costs(n: pypsa.Network) -> None:
+    """Add small random noise to marginal costs and to the capital costs of lines and links."""
+    for t in n.components:
+        if "marginal_cost" in t.static:
+            t.static["marginal_cost"] += 1e-2 + 2e-3 * (
+                np.random.random(len(t.static)) - 0.5
+            )
+
+    for t in n.components[["Line", "Link"]]:
+        if t.static.empty:
+            continue
+        t.static["capital_cost"] += (
+            1e-1 + 2e-2 * (np.random.random(len(t.static)) - 0.5)
+        ) * t.static["length"]
+
+
 def prepare_network(
     n: pypsa.Network,
     config: dict,
@@ -527,20 +543,7 @@ def prepare_network(
         )
 
     if solve_opts.get("noisy_costs"):
-        for t in n.components:
-            # if 'capital_cost' in t.static:
-            #    t.static['capital_cost'] += 1e1 + 2.*(np.random.random(len(t.static)) - 0.5)
-            if "marginal_cost" in t.static:
-                t.static["marginal_cost"] += 1e-2 + 2e-3 * (
-                    np.random.random(len(t.static)) - 0.5
-                )
-
-        for t in n.components[["Line", "Link"]]:
-            if t.static.empty:
-                continue
-            t.static["capital_cost"] += (
-                1e-1 + 2e-2 * (np.random.random(len(t.static)) - 0.5)
-            ) * t.static["length"]
+        add_noisy_costs(n)
 
     if solve_opts.get("nhours"):
         nhours = solve_opts["nhours"]

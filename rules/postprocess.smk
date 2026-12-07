@@ -384,14 +384,32 @@ def DATARECORD_SOLVES(w):
     ]
 
 
+def datarecord_weather_years(w):
+    """Return the weather years of a datarecord mapped to their runs, the reference first; empty without weather years."""
+    years = config_provider("datarecord", "weather_years")(w)
+    reference = config_provider("datarecord", "reference_weather_year")(w)
+    return {k: years[k] for k in sorted(years, key=lambda k: k != reference)}
+
+
+def datarecord_input(fn, members=False):
+    """Return the input `fn` of a datarecord: of the reference run, or of every run where `members`; of the own run without scenarios."""
+
+    def provide(w):
+        runs = list(datarecord_weather_years(w).values()) or [w.get("run")]
+        paths = [resources(fn).format(run=r, horizon=w.horizon) for r in runs]
+        return paths if members else paths[0]
+
+    return provide
+
+
 rule build_datarecord:
     """Exports the network handed to the solver as a datarecord."""
     input:
-        network=resources("networks/composed_{horizon}.nc"),
-        onshore_regions=resources("onshore_regions.geojson"),
-        offshore_regions=resources("offshore_regions.geojson"),
-        country_shapes=resources("country_shapes.geojson"),
-        offshore_shapes=resources("offshore_shapes.geojson"),
+        networks=datarecord_input("networks/composed_{horizon}.nc", members=True),
+        onshore_regions=datarecord_input("onshore_regions.geojson"),
+        offshore_regions=datarecord_input("offshore_regions.geojson"),
+        country_shapes=datarecord_input("country_shapes.geojson"),
+        offshore_shapes=datarecord_input("offshore_shapes.geojson"),
     output:
         directory=directory(resources("datarecords/composed_{horizon}")),
     log:
@@ -401,6 +419,7 @@ rule build_datarecord:
     resources:
         mem_mb=4000,
     params:
+        weather_years=lambda w: list(datarecord_weather_years(w)),
         solving=config_provider("solving"),
         foresight=config_provider("foresight"),
         sector=config_provider("sector"),

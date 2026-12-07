@@ -2257,6 +2257,29 @@
         }
       }
     },
+    "DatarecordConfig": {
+      "description": "Configuration for `datarecord` settings.",
+      "properties": {
+        "weather_years": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Weather year labels of the datarecord, each mapped to the run of ``run: scenarios`` whose composed network fills it. With entries, ``build_datarecord`` writes the runs' networks as one record over a ``weather_year`` dimension. Each weather year keeps its own static data and time series.",
+          "examples": [
+            {
+              "wy2010": "my-run-wy2010",
+              "wy2013": "my-run-wy2013"
+            }
+          ],
+          "type": "object"
+        },
+        "reference_weather_year": {
+          "default": "",
+          "description": "Weather year label whose run gives the shapes and the order of the components. Every weather year keeps its own timesteps.",
+          "type": "string"
+        }
+      }
+    },
     "ElectricityConfig": {
       "description": "Configuration for `electricity` settings.",
       "properties": {
@@ -10278,6 +10301,29 @@
           ],
           "default": null,
           "description": "Lower CO2 budget limit to prevent unrealistic/too-fast decarbonization. Set individual years to None to disable constraint."
+        }
+      }
+    },
+    "datarecord": {
+      "description": "Configuration for `datarecord` settings.",
+      "properties": {
+        "weather_years": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Weather year labels of the datarecord, each mapped to the run of ``run: scenarios`` whose composed network fills it. With entries, ``build_datarecord`` writes the runs' networks as one record over a ``weather_year`` dimension. Each weather year keeps its own static data and time series.",
+          "examples": [
+            {
+              "wy2010": "my-run-wy2010",
+              "wy2013": "my-run-wy2013"
+            }
+          ],
+          "type": "object"
+        },
+        "reference_weather_year": {
+          "default": "",
+          "description": "Weather year label whose run gives the shapes and the order of the components. Every weather year keeps its own timesteps.",
+          "type": "string"
         }
       }
     },

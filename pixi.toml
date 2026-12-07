@@ -10,6 +10,7 @@ platforms = ["win-64", "linux-64", "osx-64", "osx-arm64"]
 version = "2025.07.0"
 exclude-newer = "7d"
 requires-pixi = ">=0.71.0"
+pypi-exclude-newer = { exemptions = { datarecord = "*", mathspec = "*" } }
 
 [exclude-newer]
 linopy = "0d"
@@ -216,9 +217,9 @@ pyparsing = ">=3.1"
 pypsa = ">=1.4"
 
 [feature.datarecord.pypi-dependencies]
-datarecord = { git = "https://github.com/energy-models/datarecord.git", rev = "8889d623865e3cab80d7a18681e48a6c2536741d" }
+datarecord = "==0.1.0a3"
 [pypi-dependencies]
-mathspec = { git = "https://github.com/energy-models/mathspec.git", rev = "8982c556114992d149a83b3c6f3604c72e569829" }
+mathspec = "==0.5.0a1"
 
 [environments]
 doc = { features = ["doc"], no-default-feature = true }

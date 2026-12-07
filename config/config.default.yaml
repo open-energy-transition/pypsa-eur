@@ -102,6 +102,11 @@ co2_budget:
     2050: 0.0
   lower:
 
+# docs in https://pypsa-eur.readthedocs.io/en/latest/configuration/#datarecord_cf
+datarecord:
+  weather_years: {}
+  reference_weather_year: ""
+
 # docs in https://pypsa-eur.readthedocs.io/en/latest/configuration/#electricity_cf
 electricity:
   voltages:

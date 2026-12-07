@@ -1,0 +1,13 @@
+# yaml-language-server: $schema=../schema.default.json
+# SPDX-FileCopyrightText: Contributors to PyPSA-Eur <https://github.com/pypsa/pypsa-eur>
+#
+# SPDX-License-Identifier: CC0-1.0
+
+run:
+  name: all
+  scenarios:
+    enable: true
+    file: config/test/scenarios.hr-si-weather-years.yaml
+  disable_progressbar: true
+  shared_resources:
+    policy: false

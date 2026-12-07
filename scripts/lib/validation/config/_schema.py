@@ -17,6 +17,7 @@ from scripts.lib.validation.config.conventional import ConventionalConfig
 from scripts.lib.validation.config.costs import CostsConfig
 from scripts.lib.validation.config.countries import CountriesConfig
 from scripts.lib.validation.config.data import DataConfig
+from scripts.lib.validation.config.datarecord import DatarecordConfig
 from scripts.lib.validation.config.electricity import ElectricityConfig
 from scripts.lib.validation.config.enable import EnableConfig
 from scripts.lib.validation.config.energy import EnergyConfig
@@ -143,6 +144,10 @@ class ConfigSchema(BaseModel):
     co2_budget: Co2BudgetConfig = Field(
         default_factory=Co2BudgetConfig,
         description="CO2 budget as fraction of 1990 emissions per planning horizon year.",
+    )
+    datarecord: DatarecordConfig = Field(
+        default_factory=DatarecordConfig,
+        description="Export of the composed network as a datarecord.",
     )
     electricity: ElectricityConfig = Field(
         default_factory=ElectricityConfig,

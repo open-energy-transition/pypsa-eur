@@ -55,27 +55,38 @@ PATCH: list[tuple[str, list[str], float]] = [
 
 def scenario_patch(record: RecordLike) -> WorkingRecord:
     """
-    Scale each attribute in `PATCH` on the entities of its carriers.
+    Scale each attribute in `PATCH` on the labels of its carriers.
 
-    A global constraint's carrier is its `carrier_attribute`, so the onwind
-    `constant` entry scales the land-use limits of `add_land_use_constraint`.
+    An attribute over `entity` is scaled on the entities of those carriers.
+    An attribute over `global_constraint` is scaled on the constraints whose
+    `carrier_attribute` is one of those carriers, so the onwind `constant`
+    entry scales the land-use limits of `add_land_use_constraint`. A record
+    without a `global_constraint` dimension holds its constraints as entities.
     """
     w = WorkingRecord(record)
-    carriers_of = (
+    constraints = record.attributes["carrier_attribute"]
+    constraint_dim = (
+        "global_constraint" if "global_constraint" in constraints.columns else "entity"
+    )
+    constraint_carriers = constraints.select(
+        constraint_dim, SQLExpression("value").alias("carrier")
+    )
+    entity_carriers = (
         record.properties["entity"]
         .select("entity", "carrier")
         .filter("carrier IS NOT NULL")
-        .union(
-            record.attributes["carrier_attribute"].select(
-                "entity", SQLExpression("value").alias("carrier")
-            )
-        )
     )
+    if constraint_dim == "entity":
+        entity_carriers = entity_carriers.union(constraint_carriers)
+    carriers_of = {
+        "entity": entity_carriers,
+        "global_constraint": constraint_carriers,
+    }
     for attribute, carriers, factor in PATCH:
-        rows = (
-            record.attributes[attribute]
-            .join(carriers_of, "entity")
-            .filter(f"carrier IN ({', '.join(repr(c) for c in carriers)})")
+        values = record.attributes[attribute]
+        dim = "global_constraint" if "global_constraint" in values.columns else "entity"
+        rows = values.join(carriers_of[dim], dim).filter(
+            f"carrier IN ({', '.join(repr(c) for c in carriers)})"
         )
         keys = [
             c
@@ -154,6 +165,7 @@ def solve(inputs: Revision, mode: str, solving: dict, log_fn: str) -> Revision:
     if missing:
         raise RuntimeError(missing.describe())
     n = PyPSA.build(inputs.record)
+    n.global_constraints["bus"] = n.global_constraints["constraint_bus"]
     if mode == "perfect":
         optimize(n, solving, log_fn)
         solved: pypsa.Network | pypsa.NetworkCollection = n

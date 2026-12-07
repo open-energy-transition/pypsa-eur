@@ -103,6 +103,8 @@ idx = pd.IndexSlice
 
 logger = logging.getLogger(__name__)
 
+MIN_ESTIMATE_CAPACITY_MW = 1.0
+
 
 def normed(s: pd.Series) -> pd.Series:
     """
@@ -1494,8 +1496,9 @@ def attach_renewable_estimates(
     capacity of the units, up to and including that cohort. So units that
     powerplantmatching dates earlier than IRENASTAT cover the shortfall of later
     cohorts. The missing capacity is distributed to the candidates of the
-    country with the heuristic `n.generators_t.p_max_pu.mean() * n.generators.p_nom_max`.
-    Each estimate is named `{candidate} estimate-{build_year}`, is built in the
+    country with the heuristic `n.generators_t.p_max_pu.mean() * n.generators.p_nom_max`,
+    dropping shares below `MIN_ESTIMATE_CAPACITY_MW`, the size of one utility-scale
+    wind turbine. Each estimate is named `{candidate} estimate-{build_year}`, is built in the
     last year of its cohort and has the lifetime of its candidate. Cohorts
     that retire before the first horizon are dropped. A carrier of
     `sited_carriers` nets its additions against the units of all of them, as
@@ -1569,7 +1572,7 @@ def attach_renewable_estimates(
                 }
             )
             .stack()
-            .loc[lambda s: s > 0.1]
+            .loc[lambda s: s >= MIN_ESTIMATE_CAPACITY_MW]
         )
         logger.info(
             f"Adding {len(p_nom)} {tech} estimates [MW]:\n"
@@ -1687,7 +1690,7 @@ def estimate_renewable_capacities(
             dist[tech_i]
             .groupby(country)
             .transform(lambda s: normed(s) * missing[s.name])
-            .where(lambda s: s > 0.1, 0.0)  # only capacities above 100kW
+            .where(lambda s: s >= MIN_ESTIMATE_CAPACITY_MW, 0.0)
         )
         n.generators.loc[tech_i, "p_nom_min"] = n.generators.loc[tech_i, "p_nom"]
 

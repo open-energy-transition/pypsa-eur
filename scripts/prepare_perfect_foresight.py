@@ -308,8 +308,8 @@ def adjust_stores_for_perfect_foresight(n: pypsa.Network) -> None:
     Notes
     -----
     Modifies n.stores attributes in-place:
-    - Sets e_cyclic_per_period=True for most cyclic stores
-    - Sets e_cyclic=False for stores that cycle per period
+    - Sets e_cyclic_per_period=True for most cyclic stores, which keep e_cyclic=True
+      so that a network cut to one investment period still cycles them
     - Sets e_cyclic_per_period=False for non-cyclic stores (CO2, biomass, etc.)
     - Sets e_initial_per_period=True for biomass, biogas, and co2 stored stores
 
@@ -325,7 +325,6 @@ def adjust_stores_for_perfect_foresight(n: pypsa.Network) -> None:
     cyclic_i = n.stores[n.stores.e_cyclic].index
     if not cyclic_i.empty:
         n.stores.loc[cyclic_i, "e_cyclic_per_period"] = True
-        n.stores.loc[cyclic_i, "e_cyclic"] = False
         logger.info(
             f"Set {len(cyclic_i)} stores to cycle per period instead of over entire horizon"
         )
