@@ -293,6 +293,7 @@ rule compose_network:
             "sector", "district_heating", "direct_utilisation_heat_sources"
         ),
         co2_budget=config_provider("co2_budget"),
+        transmission_projects=config_provider("transmission_projects"),
         adjustments=config_provider("adjustments"),
     script:
         scripts("compose_network.py")

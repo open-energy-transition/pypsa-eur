@@ -519,6 +519,10 @@ transmission_projects:
   - in_permitting
   - confirmed
   new_link_capacity: zero
+  confirmed_status:
+  - under_construction
+  - confirmed
+  - in_permitting
 
 # docs in https://pypsa-eur.readthedocs.io/en/latest/configuration/#transformers_cf
 transformers:

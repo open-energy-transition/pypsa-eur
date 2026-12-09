@@ -100,6 +100,14 @@ parameters:
     dims: []
     missing: absent
     description: "the equal limit of PyPSA's operational limit on `municipal solid waste` (`msw limit`) over the horizon"
+  transmission_volume_limit_upper:
+    dims: [period]
+    missing: absent
+    description: "the upper limit of PyPSA's `transmission_volume_expansion_limit` (`lv_limit`) in each investment period"
+  transmission_cost_limit_upper:
+    dims: [period]
+    missing: absent
+    description: "the upper limit of PyPSA's `transmission_expansion_cost_limit` (`lc_limit`) in each investment period"
   transmission_volume_limit_horizon_upper:
     dims: []
     missing: absent
@@ -164,6 +172,11 @@ parameters:
     dtype: int
     missing: 0
     description: 1 for an extendable line or link that stands in some period
+  glc_branch:
+    dims: [entity, period]
+    dtype: int
+    missing: 0
+    description: 1 for an extendable line or link that stands in the period
 
 expressions:
   glc_period_weight:
@@ -231,6 +244,12 @@ expressions:
     dims: [scenario, period]
     description: what the generators and the storage drawdown of the carriers of `msw_limit` give in a period
     expression: sum((glc_output + glc_drawdown) * msw_limit_carrier, over=carrier)
+  glc_volume:
+    dims: [carrier, period]
+    expression: sum(capacity * length * glc_branch, over=entity, by=entity_carrier[carrier])
+  glc_cost:
+    dims: [carrier, period]
+    expression: sum(capacity * capital_cost * glc_branch, over=entity, by=entity_carrier[carrier])
   glc_volume_horizon:
     dims: [carrier]
     expression: sum(capacity * length * glc_branch_horizon, over=entity, by=entity_carrier[carrier])
@@ -306,6 +325,16 @@ constraints:
     description: PyPSA's operational limit on `municipal solid waste` (`msw limit`)
     where: msw_limit_horizon_equal
     expression: sum(glc_msw_limit_use, over=period) == msw_limit_horizon_equal
+  GlobalConstraint_transmission_volume_limit_upper:
+    dims: [period]
+    description: PyPSA's `transmission_volume_expansion_limit` (`lv_limit`)
+    where: transmission_volume_limit_upper
+    expression: sum(glc_volume * transmission_volume_limit_carrier, over=carrier) <= transmission_volume_limit_upper
+  GlobalConstraint_transmission_cost_limit_upper:
+    dims: [period]
+    description: PyPSA's `transmission_expansion_cost_limit` (`lc_limit`)
+    where: transmission_cost_limit_upper
+    expression: sum(glc_cost * transmission_cost_limit_carrier, over=carrier) <= transmission_cost_limit_upper
   GlobalConstraint_transmission_volume_limit_horizon_upper:
     dims: []
     description: PyPSA's `transmission_volume_expansion_limit` (`lv_limit`)

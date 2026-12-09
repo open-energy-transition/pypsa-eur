@@ -4,14 +4,40 @@
 
 """Tests for perfect foresight utility functions in scripts/prepare_perfect_foresight.py."""
 
+from pathlib import Path
+from types import SimpleNamespace
+
 import numpy as np
 import pandas as pd
 import pypsa
 import pytest
 
+from scripts.make_summary import calculate_metrics
+from scripts.prepare_network import (
+    fix_dc_links,
+    remove_branches_not_standing,
+    set_transmission_limit,
+)
 from scripts.prepare_perfect_foresight import (
+    adjust_stores_for_perfect_foresight,
     apply_investment_period_weightings,
     get_investment_weighting,
+)
+from scripts.prepare_perfect_foresight import main as prepare_perfect_foresight
+from test.test_dc_links import COSTS, network
+
+HORIZONS = [2030, 2040]
+LIMITS = {2030: "1.05", 2040: "1.2"}
+LOADS = {2030: 200.0, 2040: 260.0}
+VOLUMES = {2030: 10000.0, 2040: 12000.0}
+CONFIRMED = ["under_construction", "confirmed"]
+PROJECTS = pd.DataFrame(
+    {
+        "project_status": ["confirmed", "in_permitting"],
+        "build_year": [2040, 2035],
+        "p_nom_project": [30.0, 40.0],
+    },
+    index=["dc-confirmed", "dc-candidate"],
 )
 
 
@@ -293,3 +319,172 @@ class TestApplyInvestmentPeriodWeightings:
         # Weight for 2030 should change when 2040 is added
         # (because T changes in the formula)
         assert weight_2030_alone != weight_2030_with_2040
+
+
+def horizon_network(
+    horizon: int,
+    limit: str,
+    project_p_nom: str = "zero",
+    confirmed: list[str] = CONFIRMED,
+) -> pypsa.Network:
+    p_nom = PROJECTS.p_nom_project if project_p_nom == "keep" else 0.0
+    n = network(LOADS[horizon], PROJECTS, horizon, p_nom, late_line=True)
+    remove_branches_not_standing(n, horizon)
+    set_transmission_limit(n, "v", limit, COSTS, investment_period=horizon)
+    fix_dc_links(n, confirmed)
+    return n
+
+
+def stack(
+    limits: dict[int, str],
+    confirmed: list[str] = CONFIRMED,
+    project_p_nom: str = "zero",
+) -> pypsa.Network:
+    params = SimpleNamespace(horizons=HORIZONS, costs={"social_discountrate": 0.0})
+    n = None
+    for horizon in HORIZONS:
+        n = prepare_perfect_foresight(
+            horizon_network(horizon, limits[horizon], project_p_nom, confirmed),
+            n,
+            params,
+            horizon,
+        )
+    return n
+
+
+def reloaded(n: pypsa.Network, tmp_path: Path) -> pypsa.Network:
+    n.export_to_netcdf(tmp_path / "composed.nc")
+    return pypsa.Network(tmp_path / "composed.nc")
+
+
+def solved(n: pypsa.Network) -> pypsa.Network:
+    n.optimize(solver_name="highs", multi_investment_periods=True)
+    return n
+
+
+def volume(n: pypsa.Network, period: int) -> float:
+    lines = n.lines[n.c.lines.get_active_assets(period)]
+    return lines.length @ lines.s_nom_opt
+
+
+@pytest.fixture
+def perfect_network() -> pypsa.Network:
+    return stack(LIMITS)
+
+
+@pytest.mark.parametrize("kind", ["v", "c"])
+@pytest.mark.parametrize(
+    ("period", "name"), [(None, "l{}_limit"), (2040, "l{}_limit-2040")]
+)
+def test_set_transmission_limit_names_one_constraint_per_period(kind, period, name):
+    n = horizon_network(2040, "opt")
+    set_transmission_limit(n, kind, "1.25", COSTS, investment_period=period)
+    gc = n.global_constraints
+    assert gc.index.tolist() == [name.format(kind)]
+    assert gc.investment_period.fillna(0).tolist() == [period or 0]
+
+
+def test_lines_have_one_active_entity_per_period(perfect_network):
+    n = perfect_network
+    assert n.lines[["build_year", "lifetime"]].to_dict("index") == {
+        "line-2030": {"build_year": 2030, "lifetime": 10.0},
+        "line-2040": {"build_year": 2040, "lifetime": 10.0},
+        "line-late-2040": {"build_year": 2040, "lifetime": 10.0},
+    }
+    active = {
+        period: n.lines.index[n.c.lines.get_active_assets(period)].tolist()
+        for period in HORIZONS
+    }
+    assert active == {2030: ["line-2030"], 2040: ["line-2040", "line-late-2040"]}
+
+
+def test_one_transmission_limit_per_period(perfect_network):
+    gc = perfect_network.global_constraints
+    assert gc.investment_period.to_dict() == {f"lv_limit-{p}": p for p in HORIZONS}
+    assert gc.constant.tolist() == pytest.approx([10500.0, 14400.0])
+    assert set(gc.carrier_attribute) == {"AC"}
+
+
+@pytest.mark.parametrize("project_p_nom", ["zero", "keep"])
+@pytest.mark.parametrize(
+    ("confirmed", "candidate"),
+    [
+        (CONFIRMED, dict(p_nom=0.0, p_nom_max=40.0, p_nom_extendable=True)),
+        (
+            CONFIRMED + ["in_permitting"],
+            dict(p_nom=40.0, p_nom_max=np.inf, p_nom_extendable=False),
+        ),
+    ],
+)
+def test_dc_links_are_single_entities(confirmed, candidate, project_p_nom):
+    n = stack(LIMITS, confirmed, project_p_nom)
+    attrs = ["p_nom", "p_nom_max", "p_nom_extendable", "build_year"]
+    assert n.links[attrs].to_dict("index") == {
+        "dc": dict(p_nom=50.0, p_nom_max=np.inf, p_nom_extendable=False, build_year=0),
+        "dc-confirmed": dict(
+            p_nom=30.0, p_nom_max=np.inf, p_nom_extendable=False, build_year=2040
+        ),
+        "dc-candidate": dict(candidate, build_year=2035),
+    }
+    assert all(df.empty for df in n.c.links.dynamic.values())
+    active = {
+        period: n.links.index[n.c.links.get_active_assets(period)].tolist()
+        for period in HORIZONS
+    }
+    assert active == {2030: ["dc"], 2040: ["dc", "dc-candidate", "dc-confirmed"]}
+
+
+def test_transmission_limit_binds_per_period(perfect_network, tmp_path):
+    n = solved(reloaded(perfect_network, tmp_path))
+    volumes = {period: volume(n, period) for period in HORIZONS}
+    assert volumes == pytest.approx(
+        {p: float(LIMITS[p]) * VOLUMES[p] for p in HORIZONS}
+    )
+    assert n.links.p_nom_opt.to_dict() == pytest.approx(
+        {"dc": 50.0, "dc-confirmed": 30.0, "dc-candidate": 40.0}
+    )
+    metrics = calculate_metrics(n)
+    assert metrics.loc["line_volume_AC"].to_dict() == pytest.approx(
+        metrics.loc["line_volume_limit"].to_dict()
+    )
+
+
+@pytest.mark.parametrize("myopic", [False, True])
+def test_period_network_keeps_the_transmission_limit(perfect_network, myopic, tmp_path):
+    pytest.importorskip("datarecord")
+    from scripts.solve_datarecord import period_network
+
+    n = reloaded(perfect_network, tmp_path)
+    previous = solved(period_network(n, 2030, None)) if myopic else None
+    m = solved(period_network(n, 2040, previous))
+    assert m.links.p_nom_opt[["dc-confirmed", "dc-candidate"]].tolist() == (
+        pytest.approx([30.0, 40.0])
+    )
+    assert volume(m, 2040) == pytest.approx(float(LIMITS[2040]) * VOLUMES[2040])
+
+
+def test_custom_columns_of_later_components_keep_their_dtype(tmp_path):
+    params = SimpleNamespace(horizons=HORIZONS, costs={"social_discountrate": 0.0})
+    n = None
+    for horizon in HORIZONS:
+        n_horizon = horizon_network(horizon, LIMITS[horizon])
+        n_horizon.add("Link", "h2", bus0="b0", bus1="b1")
+        n_horizon.links["under_construction"] = n_horizon.links.index.map(
+            {"dc": False, "dc-confirmed": True, "dc-candidate": False}
+        )
+        n = reloaded(prepare_perfect_foresight(n_horizon, n, params, horizon), tmp_path)
+    assert n.links.under_construction.dtype == float
+    assert n.links.under_construction.dropna().to_dict() == {
+        "dc": 0.0,
+        "dc-confirmed": 1.0,
+        "dc-candidate": 0.0,
+    }
+
+
+@pytest.mark.parametrize("cyclic", [True, False])
+def test_storage_units_cycle_per_period(cyclic):
+    n = pypsa.Network()
+    n.add("Bus", "bus")
+    n.add("StorageUnit", "battery", bus="bus", cyclic_state_of_charge=cyclic)
+    adjust_stores_for_perfect_foresight(n)
+    assert n.storage_units.cyclic_state_of_charge_per_period.tolist() == [cyclic]

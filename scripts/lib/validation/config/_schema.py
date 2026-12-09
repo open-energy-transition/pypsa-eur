@@ -275,3 +275,12 @@ class ConfigSchema(BaseModel):
                 f"clustering.keep_assets_busmaps entries {too_small} are smaller than the number of countries ({n_countries})."
             )
         return self
+
+    @model_validator(mode="after")
+    def check_upgraded_links_skipped(self):
+        projects = self.transmission_projects
+        if projects.enable and "upgraded_links" not in projects.skip:
+            raise ValueError(
+                "Transmission projects require `upgraded_links` in transmission_projects.skip, as an upgraded DC link carries the capacity of the link it replaces instead of its project capacity."
+            )
+        return self

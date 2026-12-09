@@ -377,6 +377,7 @@ def global_constraint_weights(n: pypsa.Network) -> Data:
         "glc_store_final": _period_ends(n, final_stores, years),
         "glc_storage_unit_final": _period_ends(n, final_units, years),
         "glc_co2_store": _period_ends(n, co2_stores, _ones(years.index)),
+        "glc_branch": _indicator(branches),
         "glc_branch_horizon": _ones(branches.index[branches.any(axis=1)]),
     }
 

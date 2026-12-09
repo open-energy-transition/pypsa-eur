@@ -231,9 +231,11 @@ def calculate_metrics(n: pypsa.Network) -> pd.Series:
 
     def metrics_for(period: int | None) -> pd.Series:
         metrics = {}
-        dc_links = n.links.query("carrier == 'DC'")
+        links = n.links[n.c.links.get_active_assets(period)]
+        lines = n.lines[n.c.lines.get_active_assets(period)]
+        dc_links = links.query("carrier == 'DC'")
         metrics["line_volume_DC"] = dc_links.eval("length * p_nom_opt").sum()
-        metrics["line_volume_AC"] = n.lines.eval("length * s_nom_opt").sum()
+        metrics["line_volume_AC"] = lines.eval("length * s_nom_opt").sum()
         metrics["line_volume"] = metrics["line_volume_AC"] + metrics["line_volume_DC"]
 
         total_capex = capex[period].sum() if period is not None else capex.sum()
@@ -250,11 +252,10 @@ def calculate_metrics(n: pypsa.Network) -> pd.Series:
         metrics["electricity_price_mean"] = flat_prices.mean()
         metrics["electricity_price_std"] = flat_prices.std()
 
-        if "lv_limit" in n.global_constraints.index:
-            metrics["line_volume_limit"] = n.global_constraints.at[
-                "lv_limit", "constant"
-            ]
-            metrics["line_volume_shadow"] = n.global_constraints.at["lv_limit", "mu"]
+        lv_limit = "lv_limit" if period is None else f"lv_limit-{period}"
+        if lv_limit in n.global_constraints.index:
+            metrics["line_volume_limit"] = n.global_constraints.at[lv_limit, "constant"]
+            metrics["line_volume_shadow"] = n.global_constraints.at[lv_limit, "mu"]
         for bound, key in [("upper", "co2_shadow"), ("lower", "co2_shadow_lower")]:
             # perfect foresight names the constraints per investment period
             name = next(

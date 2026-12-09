@@ -9,7 +9,10 @@ Prepare the composed network for solving with emission constraints, transmission
 The functions add global CO2 emission limits or a CO2 budget across planning
 horizons, a gas consumption limit, a static or monthly varying price per tonne
 of CO2, a limit on the cost or volume of transmission expansion relative to
-today's grid, caps on line and link capacities and their extension, and an N-1
+the AC lines standing in the planning horizon (today's grid plus the AC line
+projects built by then), fixed DC links of today's grid and of confirmed transmission
+projects next to expandable DC link candidates of other transmission projects,
+caps on line and link capacities and their extension, and an N-1
 security margin on line capacities. Temporal aggregation either uses every
 n-th snapshot as representative or averages the hourly data onto the snapshot
 weightings precomputed by [time_aggregation][]. Configured adjustments to costs
@@ -312,9 +315,39 @@ def add_dynamic_emission_prices(n, fn):
     n.generators.loc[affected, "marginal_cost"] = 0.0
 
 
-def set_transmission_limit(n, kind, factor, costs, Nyears=1):
-    links_dc_b = n.links.carrier == "DC" if not n.links.empty else pd.Series()
+def standing(static: pd.DataFrame, period: int) -> pd.Series:
+    return (static.build_year <= period) & (
+        static.build_year + static.lifetime > period
+    )
 
+
+def remove_branches_not_standing(n: pypsa.Network, horizon: int) -> None:
+    """
+    Remove the lines and DC links not standing in ``horizon``.
+
+    A transmission project with a build year after ``horizon`` is left out, as
+    is a line or DC link that an upgrade has replaced by ``horizon``.
+    """
+    n.remove("Line", n.lines.index[~standing(n.lines, horizon)])
+    dc = n.links.carrier == "DC"
+    n.remove("Link", n.links.index[dc & ~standing(n.links, horizon)])
+
+
+def set_transmission_limit(
+    n: pypsa.Network,
+    kind: str,
+    factor: str,
+    costs: pd.DataFrame,
+    Nyears: float = 1,
+    investment_period: int | None = None,
+) -> pypsa.Network:
+    """
+    Make lines extendable and add the transmission limit on AC lines.
+
+    The limit is ``factor`` times the volume or cost of the lines. With
+    ``investment_period`` (perfect foresight), the limit is added for that
+    period only.
+    """
     _lines_s_nom = (
         np.sqrt(3)
         * n.lines.type.map(n.line_types.i_nom)
@@ -324,10 +357,7 @@ def set_transmission_limit(n, kind, factor, costs, Nyears=1):
     lines_s_nom = n.lines.s_nom.where(n.lines.type == "", _lines_s_nom)
 
     col = "capital_cost" if kind == "c" else "length"
-    ref = (
-        lines_s_nom @ n.lines[col]
-        + n.links.loc[links_dc_b, "p_nom"] @ n.links.loc[links_dc_b, col]
-    )
+    ref = lines_s_nom @ n.lines[col]
 
     set_transmission_costs(n, costs)
 
@@ -335,22 +365,47 @@ def set_transmission_limit(n, kind, factor, costs, Nyears=1):
         n.lines["s_nom_min"] = lines_s_nom
         n.lines["s_nom_extendable"] = True
 
-        n.links.loc[links_dc_b, "p_nom_min"] = n.links.loc[links_dc_b, "p_nom"]
-        n.links.loc[links_dc_b, "p_nom_extendable"] = True
-
     if factor != "opt":
         con_type = "expansion_cost" if kind == "c" else "volume_expansion"
-        rhs = float(factor) * ref
+        name = f"l{kind}_limit"
+        if investment_period is not None:
+            name = f"{name}-{investment_period}"
         n.add(
             "GlobalConstraint",
-            f"l{kind}_limit",
+            name,
             type=f"transmission_{con_type}_limit",
             sense="<=",
-            constant=rhs,
-            carrier_attribute="AC, DC",
+            constant=float(factor) * ref,
+            carrier_attribute="AC",
+            investment_period=investment_period,
         )
 
     return n
+
+
+def fix_dc_links(n: pypsa.Network, confirmed_status: list[str]) -> None:
+    """
+    Set the DC links of today's grid and of transmission projects.
+
+    A DC link of today's grid keeps its capacity. A DC link project carries
+    its capacity in ``p_nom_project``. With a ``project_status`` in
+    ``confirmed_status`` it is fixed to its project capacity, otherwise it can
+    be expanded from zero up to it, or up to a lower ``p_nom_max``.
+    """
+    links = n.links
+    dc = links.carrier == "DC"
+    capacity = links.reindex(columns=["p_nom_project"]).p_nom_project
+    status = links.reindex(columns=["project_status"]).project_status
+    project = dc & capacity.notna()
+    confirmed = project & status.isin(confirmed_status)
+    candidate = project & ~confirmed
+    links.loc[dc, "p_nom_extendable"] = False
+    links.loc[confirmed, "p_nom"] = capacity[confirmed]
+    links.loc[candidate, ["p_nom", "p_nom_min"]] = 0.0
+    links.loc[candidate, "p_nom_max"] = links.loc[candidate, "p_nom_max"].clip(
+        upper=capacity[candidate]
+    )
+    links.loc[candidate, "p_nom_extendable"] = True
 
 
 def cap_transmission_capacity(
@@ -472,12 +527,7 @@ def main(
         else:
             add_emission_prices(n, {"co2": emission_prices["co2"]}, exclude_co2=False)
 
-    transmission_limit = electricity_cfg["transmission_limit"]
-    if isinstance(transmission_limit, dict) and params.foresight == "perfect":
-        raise ValueError(
-            "Per-horizon `transmission_limit` is not supported for perfect foresight."
-        )
-    transmission_limit = get(transmission_limit, current_horizon)
+    transmission_limit = get(electricity_cfg["transmission_limit"], current_horizon)
     if isinstance(transmission_limit, str):
         kind = transmission_limit[0]
         factor = transmission_limit[1:] or "opt"
@@ -488,7 +538,8 @@ def main(
             "transmission_limit must be a string like 'c1.25' or a (kind, factor) pair"
         )
 
-    set_transmission_limit(n, kind, factor, costs, nyears)
+    investment_period = current_horizon if params.foresight == "perfect" else None
+    set_transmission_limit(n, kind, factor, costs, nyears, investment_period)
 
     cap_transmission_capacity(
         n,
@@ -499,3 +550,5 @@ def main(
         line_max_pu=params.lines["s_max_pu"],
         link_max_pu=params.links["p_max_pu"],
     )
+
+    fix_dc_links(n, params.transmission_projects["confirmed_status"])

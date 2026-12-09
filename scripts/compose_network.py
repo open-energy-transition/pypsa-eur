@@ -6,18 +6,20 @@
 Compose the network for one planning horizon from the electricity and
 sector-coupling building blocks.
 
-Starting from the clustered base network, the script adds the electricity
-components (`add_electricity`), the sector-coupling components if enabled
-(`prepare_sector_network`), applies temporal aggregation and the final
-preparation for solving (`prepare_network`), and then handles the planning
-horizon according to the foresight mode. In the first horizon of a myopic or
-perfect foresight run, existing capacities are added (`add_existing_baseyear`).
-In later myopic horizons, the optimised capacities of the previous horizon's
-solved network are carried over as brownfield (`add_brownfield`). Under
-perfect foresight, the horizon is stacked onto the previous composed network
-to form a multi-period network (`prepare_perfect_foresight`). Finally, CO2
-budget constraints and configured adjustments to costs and potentials are
-applied and the network is exported for solving.
+Starting from the clustered base network, without the lines and DC links not
+standing in the planning horizon, such as transmission projects built after
+it, the script adds the electricity components (`add_electricity`), the
+sector-coupling components if enabled (`prepare_sector_network`), applies
+temporal aggregation and the final preparation for solving
+(`prepare_network`), and then handles the planning horizon according to the
+foresight mode. In the first horizon of a myopic or perfect foresight run,
+existing capacities are added (`add_existing_baseyear`). In later myopic
+horizons, the optimised capacities of the previous horizon's solved network
+are carried over as brownfield (`add_brownfield`). Under perfect foresight,
+the horizon is stacked onto the previous composed network to form a
+multi-period network (`prepare_perfect_foresight`). Finally, CO2 budget
+constraints and configured adjustments to costs and potentials are applied
+and the network is exported for solving.
 """
 
 import logging
@@ -44,6 +46,7 @@ from scripts.prepare_network import (
     apply_co2_budget_constraints,
     apply_temporal_aggregation,
     maybe_adjust_costs_and_potentials,
+    remove_branches_not_standing,
 )
 from scripts.prepare_network import main as prepare_network_for_solving
 from scripts.prepare_perfect_foresight import apply_phase_outs
@@ -90,6 +93,7 @@ if __name__ == "__main__":
         )
 
     n = pypsa.Network(snakemake.input.network)
+    remove_branches_not_standing(n, current_horizon)
     n_previous = None if is_first_horizon else pypsa.Network(inputs.network_previous)
     nyears = n.snapshot_weightings.objective.sum() / 8760.0
     costs = load_costs(snakemake.input.tech_costs)

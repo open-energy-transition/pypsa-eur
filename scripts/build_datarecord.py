@@ -13,9 +13,6 @@ country and offshore shapes on a `country` dim that `bus.country` refers to
 (`set_shapes`).
 Custom constraints of `solve_network` are not exported: a solve of the record
 uses PyPSA's own math.
-The PyPSA tool of datarecord 0.1.0a2 drops the `bus` of a global constraint
-(energy-models/datarecord#162), so the script also writes it as the custom
-column `constraint_bus`. Copy it back to `bus` after `PyPSA.build`.
 With `datarecord: weather_years`, the script reads the composed network of
 one run per weather year and writes them as one record with a `weather_year`
 dim (`stack_weather_years`). `snapshot` is over
@@ -38,9 +35,11 @@ The script needs the `datarecord` pixi environment:
 """
 
 import logging
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from functools import reduce
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import geopandas as gpd
 import numpy as np
@@ -115,44 +114,56 @@ def set_shapes(n: pypsa.Network, inputs) -> None:
     n.buses.loc[unknown, "country"] = np.nan
 
 
-def align_components(networks: dict[str, pypsa.Network]) -> None:
+def component_rows(networks: dict[str, pypsa.Network]) -> dict[str, pd.DataFrame]:
     """
-    Give every network the same components in the order of the first.
+    Return the static rows of each component any network holds, in the order of the first.
 
-    A component only other networks hold is added at zero capacity and not
-    extendable, so the padding cannot change a solve. It keeps its name and
-    the static data of the first network holding it.
+    A row keeps the static data of the first network holding it.
     """
     first = next(iter(networks.values()))
+    union = {}
     for c in first.components:
         rows = pd.concat([n.c[c.name].static for n in networks.values()])
-        rows = rows[~rows.index.duplicated()]
-        inputs = rows.columns.difference(c.attrs.index[c.attrs.status == "Output"])
+        union[c.name] = rows[~rows.index.duplicated()]
         for label, n in networks.items():
-            missing = rows.index.difference(n.c[c.name].static.index)
-            if missing.empty:
-                continue
+            missing = union[c.name].index.difference(n.c[c.name].static.index)
+            if not missing.empty:
+                logger.info(
+                    f"Padding weather year '{label}' with {c.list_name} {list(missing)} at zero capacity."
+                )
+    return union
+
+
+def align_components(n: pypsa.Network, union: dict[str, pd.DataFrame]) -> None:
+    """
+    Give the network the components of `union`, in its order.
+
+    A component the network lacks is added at zero capacity and not
+    extendable, so the padding cannot change a solve.
+    """
+    for c in n.components:
+        rows = union[c.name]
+        missing = rows.index.difference(c.static.index)
+        if not missing.empty:
+            inputs = rows.columns.difference(c.attrs.index[c.attrs.status == "Output"])
             padded = rows.loc[missing, inputs].copy()
             for nom in padded.columns.intersection(["p_nom", "s_nom", "e_nom"]):
                 padded[[nom, f"{nom}_min", f"{nom}_max"]] = 0.0
                 padded[f"{nom}_extendable"] = False
             n.add(c.name, missing, **padded.to_dict("series"))
-            logger.info(
-                f"Padded weather year '{label}' with {c.list_name} {list(missing)} at zero capacity."
-            )
-        for n in networks.values():
-            n.c[c.name].static = n.c[c.name].static.loc[rows.index]
+        c.static = c.static.loc[rows.index]
 
 
-def vary_as_series(networks: list[pypsa.Network]) -> None:
+def series_values(
+    networks: Sequence[pypsa.Network],
+) -> dict[tuple[str, str], pd.Series]:
     """
-    Move static values of a series attribute that differ between networks into series.
+    Return the static values of the first network where networks differ on a series attribute.
 
-    Each network gets a constant series of its own static value, and every
-    network then holds the static value of the first, since the record holds
-    one static value across the networks.
+    Keys are the component and the attribute.
     """
     first = networks[0]
+    differing = {}
     for c in first.components:
         varying = c.attrs.index[c.attrs.varying].intersection(c.static.columns)
         for attr in varying:
@@ -160,22 +171,34 @@ def vary_as_series(networks: list[pypsa.Network]) -> None:
             names = values.index[values.nunique(axis=1) > 1]
             if names.empty:
                 continue
-            for n in networks:
-                comp = n.c[c.name]
-                series = comp.dynamic[attr]
-                new = names.difference(series.columns)
-                constant = pd.DataFrame(
-                    np.tile(
-                        comp.static.loc[new, attr].to_numpy(), (len(n.snapshots), 1)
-                    ),
-                    index=n.snapshots,
-                    columns=new,
-                )
-                comp.dynamic[attr] = pd.concat([series, constant], axis=1)
-                comp.static.loc[names, attr] = c.static.loc[names, attr]
+            differing[c.name, attr] = c.static.loc[names, attr]
             logger.info(
                 f"Moved `{attr}` of {c.list_name} {list(names)} into series, as it differs between weather years."
             )
+    return differing
+
+
+def vary_as_series(
+    n: pypsa.Network, differing: dict[tuple[str, str], pd.Series]
+) -> None:
+    """
+    Move the static values of `differing` into series.
+
+    The network gets a constant series of its own static value, and then
+    holds the static value of `differing`, since the record holds one static
+    value across the networks.
+    """
+    for (component, attr), reference in differing.items():
+        comp = n.c[component]
+        series = comp.dynamic[attr]
+        new = reference.index.difference(series.columns)
+        constant = pd.DataFrame(
+            np.tile(comp.static.loc[new, attr].to_numpy(), (len(n.snapshots), 1)),
+            index=n.snapshots,
+            columns=new,
+        )
+        comp.dynamic[attr] = pd.concat([series, constant], axis=1)
+        comp.static.loc[reference.index, attr] = reference
 
 
 @dataclass(frozen=True)
@@ -287,7 +310,8 @@ def stack_weather_years(members: dict[str, RecordLike]) -> WeatherYearsRecord:
 
     def untimed(attr: str) -> list[DuckDBPyRelation]:
         rels = [m.attributes[attr] for m in members.values()]
-        return [rel.filter(~timed) for rel in rels] if attr in series else rels
+        rels = [rel.filter(~timed) for rel in rels] if attr in series else rels
+        return [rel.order(", ".join(f'"{c}"' for c in rel.columns)) for rel in rels]
 
     differing = {a for a in names if not alike(untimed(a))}
     if differing & series:
@@ -343,6 +367,53 @@ def stack_weather_years(members: dict[str, RecordLike]) -> WeatherYearsRecord:
     )
 
 
+def write_weather_years(
+    ws: Workspace,
+    paths: dict[str, str],
+    load: Callable[[str], pypsa.Network],
+    uri: str,
+    seed: int | None,
+) -> None:
+    """
+    Write the network of each weather year as one record at `uri`, holding one network at a time.
+
+    `paths` maps each weather year to its network, the reference first, and
+    `load` reads one. A first pass reads the static data of every weather
+    year, a second writes each weather year's record next to `uri`, from
+    which the record is stacked. With a `seed`, each network gets noisy
+    costs from it.
+    """
+
+    def aligned(n: pypsa.Network, union: dict[str, pd.DataFrame]) -> pypsa.Network:
+        align_components(n, union)
+        if seed is not None:
+            np.random.seed(seed)
+            add_noisy_costs(n)
+        return n
+
+    def static(path: str) -> pypsa.Network:
+        n = load(path)
+        return n.copy(snapshots=n.snapshots[:1])
+
+    static_attrs = {label: static(path) for label, path in paths.items()}
+    union = component_rows(static_attrs)
+    differing = series_values([aligned(n, union) for n in static_attrs.values()])
+    del static_attrs
+
+    def member(path: str, at: Path) -> RecordLike:
+        n = aligned(load(path), union)
+        vary_as_series(n, differing)
+        return ws.write(PyPSA.to_datarecord(n, ws.con), str(at))
+
+    parent = Path(uri).parent
+    parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=parent) as tmp:
+        members = {
+            label: member(path, Path(tmp, label)) for label, path in paths.items()
+        }
+        ws.write(stack_weather_years(members), uri)
+
+
 if __name__ == "__main__":
     if "snakemake" not in globals():
         from scripts._helpers import mock_snakemake
@@ -359,8 +430,9 @@ if __name__ == "__main__":
     weather_years = snakemake.params.weather_years
     seed = solve_opts.get("seed", 123)
     noisy_costs = bool(weather_years) and solve_opts.get("noisy_costs")
-    networks = [pypsa.Network(fn) for fn in snakemake.input.networks]
-    for n in networks:
+
+    def load(path: str) -> pypsa.Network:
+        n = pypsa.Network(path)
         np.random.seed(seed)
         prepare_network(
             n,
@@ -374,28 +446,22 @@ if __name__ == "__main__":
             limit_max_growth=snakemake.params.sector["limit_max_growth"],
             rolling_horizon=solve_opts["rolling_horizon"],
         )
-
-    for n in networks:
         for c in n.components[["Bus", "Line", "Link"]]:
             flags = c.static.columns.intersection(["under_construction", "underground"])
             c.static[flags] = c.static[flags].fillna(False).astype(bool)
-        n.global_constraints["constraint_bus"] = n.global_constraints.bus
         set_shapes(n, snakemake.input)
+        return n
 
     ws = Workspace()
     if weather_years:
-        align_components(dict(zip(weather_years, networks)))
-        if noisy_costs:
-            for n in networks:
-                np.random.seed(seed)
-                add_noisy_costs(n)
-        vary_as_series(networks)
-        members = {
-            label: PyPSA.to_datarecord(n, ws.con)
-            for label, n in zip(weather_years, networks)
-        }
-        record = stack_weather_years(members)
+        write_weather_years(
+            ws,
+            dict(zip(weather_years, snakemake.input.networks)),
+            load,
+            snakemake.output.directory,
+            seed if noisy_costs else None,
+        )
     else:
-        record = PyPSA.to_datarecord(networks[0], ws.con)
-    ws.write(record, snakemake.output.directory)
+        network = load(snakemake.input.networks[0])
+        ws.write(PyPSA.to_datarecord(network, ws.con), snakemake.output.directory)
     logger.info(f"Wrote the datarecord to {snakemake.output.directory}.")

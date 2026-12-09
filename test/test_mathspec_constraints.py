@@ -232,15 +232,20 @@ def test_constraint_data_binds_to_the_static_math(
     switches: dict,
     expected: set[str],
 ) -> None:
-    import mathspec
-    from datarecord import Record, combine, connect, write_record
-    from datarecord.tools.pypsa import MATHSPEC, PyPSA
-
     solve_config["electricity"]["operational_reserve"]["activate"] = switches.pop(
         "operational_reserve", False
     )
     solve_config["solving"]["constraints"].update(switches)
     data = mc.constraint_data(network, solve_config, None)
+    assert_binds(mc, network, data, tmp_path)
+    assert expected <= set(data)
+
+
+def assert_binds(mc, network: pypsa.Network, data: dict, tmp_path: Path) -> None:
+    import mathspec
+    from datarecord import Record, combine, connect, write_record
+    from datarecord.tools.pypsa import MATHSPEC, PyPSA
+
     base = PyPSA.to_datarecord(network)
     con = connect()
     write_record(
@@ -251,7 +256,28 @@ def test_constraint_data_binds_to_the_static_math(
     )
     spec = mathspec.merge([MATHSPEC, *mc.SPECS])
     PyPSA.check_spec(spec, Record.at(str(tmp_path / "record"), con))
-    assert expected <= set(data)
+
+
+def test_transmission_limits_per_period_bind_to_the_static_math(
+    mc, network: pypsa.Network, tmp_path: Path
+) -> None:
+    network.remove("GlobalConstraint", ["lv_limit", "lc_limit"])
+    network.add(
+        "GlobalConstraint",
+        [f"lv_limit-{period}" for period in PERIODS],
+        type="transmission_volume_expansion_limit",
+        carrier_attribute="AC",
+        sense="<=",
+        constant=[1e4, 2e4],
+        investment_period=PERIODS,
+    )
+    data = mc.global_constraint_data(network)
+    assert data["transmission_volume_limit_upper"].to_dict() == {2030: 1e4, 2040: 2e4}
+    assert data["glc_branch"].index.tolist() == [
+        ("b0-b1", 2030),
+        ("b0-b1", 2040),
+    ]
+    assert_binds(mc, network, data, tmp_path)
 
 
 def test_global_constraints_set_one_limit_per_kind_and_sense(

@@ -9,12 +9,14 @@ The composed network of the current horizon is converted into an investment
 period and, for all but the first horizon, concatenated with the multi-period
 network of the previous horizons: snapshots are extended by the new period,
 new components are added and attributes that change between horizons become
-period-dependent time series. Investment periods are weighted by their
-duration in years and discounted with a social discount rate. Store cycling
-is adjusted so that most stores cycle within each period while CO2, biomass
-and EV battery stores accumulate over the whole horizon. Existing gas boilers
-receive a hydrogen retrofit option and national phase-out rules cap asset
-lifetimes. Perfect foresight is experimental and not thoroughly tested.
+period-dependent time series. Each horizon adds its own entity of every line,
+active in its investment period only, so line capacities can differ between
+periods. Investment periods are weighted by their duration in years and
+discounted with a social discount rate. Store cycling is adjusted so that most
+stores cycle within each period while CO2, biomass and EV battery stores
+accumulate over the whole horizon. Existing gas boilers receive a hydrogen
+retrofit option and national phase-out rules cap asset lifetimes. Perfect
+foresight is experimental and not thoroughly tested.
 """
 
 import logging
@@ -93,7 +95,9 @@ def concatenate_network_with_previous(
         existing_comps = c.static.index
         overlap_comps = c_current.static.index.intersection(existing_comps)
         new_comps = c_current.static.index.difference(existing_comps)
-        new_static = c_current.static.loc[new_comps]
+        floats = c.static.select_dtypes("float").dropna(axis=1, how="all").dtypes
+        shared = floats.index.intersection(c_current.static.columns)
+        new_static = c_current.static.loc[new_comps].astype(floats[shared])
         n.add(c_current.name, new_static.index, **new_static)
 
         for attr, df in c_current.dynamic.items():
@@ -158,6 +162,42 @@ def concatenate_network_with_previous(
         f"Successfully concatenated network: {len(n.investment_periods)} investment periods"
     )
     return n
+
+
+def period_years(periods: pd.Index) -> pd.Series:
+    """
+    Duration in years of each investment period.
+
+    Each period lasts until the next one and the last one as long as the one
+    before it. A single period lasts five years.
+    """
+    if len(periods) == 1:
+        return pd.Series([5], index=periods)
+    return periods.to_series().diff().shift(-1).ffill()
+
+
+def add_cohort_suffix(
+    n: pypsa.Network, component: str, assets: pd.Index, year: int
+) -> None:
+    c = n.components[component]
+    names = {asset: f"{asset}-{year}" for asset in assets}
+    c.static = c.static.rename(index=names)
+    for attr, df in c.dynamic.items():
+        c.dynamic[attr] = df.rename(columns=names)
+
+
+def split_lines_by_period(n: pypsa.Network, period: int, years: float) -> None:
+    """
+    Turn the lines of a horizon into entities active in its investment period only.
+
+    Each line becomes ``<line>-<period>``, built in ``period`` and retired
+    ``years`` later, when the next investment period starts. Stacking the
+    horizons then leaves one active entity per corridor in each period, whose
+    capacity can differ between periods.
+    """
+    n.lines["build_year"] = period
+    n.lines["lifetime"] = years
+    add_cohort_suffix(n, "Line", n.lines.index, period)
 
 
 def get_investment_weighting(time_weighting: pd.Series, r: float = 0.01) -> pd.Series:
@@ -273,10 +313,7 @@ def apply_investment_period_weightings(
     # Calculate time weightings (duration of each period in years)
     # For single period, use 5 years as conservative default
     # For multiple periods, each period lasts until next, last uses same as previous
-    if len(n.investment_periods) == 1:
-        time_w = pd.Series([5], index=n.investment_periods)
-    else:
-        time_w = n.investment_periods.to_series().diff().shift(-1).ffill()
+    time_w = period_years(n.investment_periods)
     n.investment_period_weightings["years"] = time_w
 
     # Calculate objective weightings with social discounting
@@ -314,8 +351,11 @@ def adjust_stores_for_perfect_foresight(n: pypsa.Network) -> None:
     - Sets e_initial_per_period=True for biomass, biogas, and co2 stored stores
 
     This ensures proper storage behavior across investment periods in
-    perfect foresight optimization.
+    perfect foresight optimization. Cyclic storage units also cycle per period.
     """
+    n.storage_units["cyclic_state_of_charge_per_period"] = (
+        n.storage_units.cyclic_state_of_charge
+    )
     if n.stores.empty:
         logger.debug("No stores in network, skipping store adjustments")
         return
@@ -438,6 +478,9 @@ def main(
     is_first_horizon = current_horizon == params.horizons[0]
 
     add_build_year_to_new_assets(n, current_horizon)
+
+    years = period_years(pd.Index(params.horizons))
+    split_lines_by_period(n, current_horizon, years[current_horizon])
 
     add_H2_boilers(n)
 

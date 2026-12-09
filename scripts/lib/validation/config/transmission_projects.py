@@ -14,6 +14,16 @@ from pydantic import BaseModel, Field
 
 from scripts.lib.validation.config._base import ConfigModel
 
+ProjectStatus = Literal[
+    "under_construction",
+    "in_permitting",
+    "confirmed",
+    "planned_not_yet_permitting",
+    "under_consideration",
+    "in_planning",
+    "completed",
+]
+
 
 class _IncludeConfig(ConfigModel):
     """Configuration for `transmission_projects.include` settings."""
@@ -53,5 +63,9 @@ class TransmissionProjectsConfig(BaseModel):
     )
     new_link_capacity: Literal["zero", "keep"] = Field(
         "zero",
-        description="Whether to set the new link capacity to the provided capacity or set it to zero.",
+        description="Whether to set the new link capacity to the provided capacity or set it to zero. When the network is prepared for solving, DC link projects are set by `confirmed_status` either way.",
+    )
+    confirmed_status: list[ProjectStatus] = Field(
+        default_factory=lambda: ["under_construction", "confirmed", "in_permitting"],
+        description="Status of the DC link projects treated as confirmed. A confirmed DC link project is fixed to its project capacity. Any other DC link project can be expanded from zero up to its project capacity. DC links are not part of the transmission limit. In all foresight modes, a project is included from the first planning horizon at or after its build year. With myopic foresight, an unconfirmed DC link project can only be expanded in that planning horizon.",
     )

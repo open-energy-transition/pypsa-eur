@@ -53,36 +53,26 @@ PATCH: list[tuple[str, list[str], float]] = [
 ]
 
 
-def scenario_patch(record: RecordLike) -> WorkingRecord:
+def scenario_patch(
+    record: RecordLike, patch: list[tuple[str, list[str], float]] = PATCH
+) -> WorkingRecord:
     """
-    Scale each attribute in `PATCH` on the labels of its carriers.
+    Scale each attribute in `patch` on the labels of its carriers.
 
     An attribute over `entity` is scaled on the entities of those carriers.
     An attribute over `global_constraint` is scaled on the constraints whose
-    `carrier_attribute` is one of those carriers, so the onwind `constant`
-    entry scales the land-use limits of `add_land_use_constraint`. A record
-    without a `global_constraint` dimension holds its constraints as entities.
+    `carrier_attribute` property is one of those carriers, so the onwind
+    `constant` entry of `PATCH` scales the land-use limits of
+    `add_land_use_constraint`.
     """
     w = WorkingRecord(record)
-    constraints = record.attributes["carrier_attribute"]
-    constraint_dim = (
-        "global_constraint" if "global_constraint" in constraints.columns else "entity"
-    )
-    constraint_carriers = constraints.select(
-        constraint_dim, SQLExpression("value").alias("carrier")
-    )
-    entity_carriers = (
-        record.properties["entity"]
-        .select("entity", "carrier")
-        .filter("carrier IS NOT NULL")
-    )
-    if constraint_dim == "entity":
-        entity_carriers = entity_carriers.union(constraint_carriers)
     carriers_of = {
-        "entity": entity_carriers,
-        "global_constraint": constraint_carriers,
+        "entity": record.properties["entity"].select("entity", "carrier"),
+        "global_constraint": record.properties["global_constraint"].select(
+            "global_constraint", SQLExpression("carrier_attribute").alias("carrier")
+        ),
     }
-    for attribute, carriers, factor in PATCH:
+    for attribute, carriers, factor in patch:
         values = record.attributes[attribute]
         dim = "global_constraint" if "global_constraint" in values.columns else "entity"
         rows = values.join(carriers_of[dim], dim).filter(
@@ -107,11 +97,14 @@ def period_network(
     Cut the network of one investment period out of the multi-period `n`.
 
     It keeps the assets active in `period` and the global constraints of
-    `period` or of no period. An extendable asset built before `period` takes
-    its capacity from `previous`, the solved network of the period before,
-    and is no longer extendable; without `previous` (overnight) a build-year
-    cohort ``<name>-<build_year>`` built before `period` is dropped, while an
-    asset of no cohort, such as a line, stays extendable.
+    `period` or of no period. An extendable asset built up to the period of
+    `previous`, the solved network of the period before, takes its capacity
+    from `previous` and is no longer extendable. A line has one entity per
+    period, ``<line>-<period>``, which starts from the capacity its entity of
+    the period before reached in `previous`. Without `previous` (overnight) a
+    build-year cohort ``<name>-<build_year>`` built before `period` is
+    dropped, while an asset of no cohort, such as a DC link project, stays
+    extendable.
     """
     snapshots = n.snapshots[n.snapshots.get_level_values("period") == period]
     m = n.copy(snapshots=snapshots, investment_periods=[period])
@@ -120,7 +113,8 @@ def period_network(
             continue
         attrs = c._operational_attrs
         static = c.static
-        earlier = static[attrs["nom_extendable"]] & (static.build_year < period)
+        start = period if previous is None else previous.investment_periods[0] + 1
+        earlier = static[attrs["nom_extendable"]] & (static.build_year < start)
         if previous is None:
             cohort = pd.Series(
                 [
@@ -137,6 +131,16 @@ def period_network(
         built = previous.components[c.name].static.loc[fixed, f"{attrs['nom']}_opt"]
         c.static.loc[fixed, attrs["nom"]] = built
         c.static.loc[fixed, attrs["nom_extendable"]] = False
+    if previous is not None:
+        extendable = m.lines.index[m.lines.s_nom_extendable]
+        before = extendable.str.replace(
+            rf"-{period}$", f"-{previous.investment_periods[0]}", regex=True
+        )
+        built = previous.lines.s_nom_opt.reindex(before).set_axis(extendable)
+        for attr in ("s_nom_min", "s_nom_max"):
+            m.lines.loc[extendable, attr] = m.lines.loc[extendable, attr].clip(
+                lower=built
+            )
     gc = m.global_constraints
     other = gc.investment_period.notna() & (gc.investment_period != period)
     m.remove("GlobalConstraint", gc.index[other])
@@ -165,7 +169,6 @@ def solve(inputs: Revision, mode: str, solving: dict, log_fn: str) -> Revision:
     if missing:
         raise RuntimeError(missing.describe())
     n = PyPSA.build(inputs.record)
-    n.global_constraints["bus"] = n.global_constraints["constraint_bus"]
     if mode == "perfect":
         optimize(n, solving, log_fn)
         solved: pypsa.Network | pypsa.NetworkCollection = n

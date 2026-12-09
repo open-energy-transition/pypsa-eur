@@ -2575,7 +2575,7 @@
             }
           ],
           "default": "vopt",
-          "description": "Limit on transmission expansion. The first part can be `v` (for setting a limit on line volume) or `c` (for setting a limit on line cost). The second part can be `opt` or a float bigger than one (e.g. 1.25). If `opt` is chosen line expansion is optimised according to its capital cost (where the choice `v` only considers overhead costs for HVDC transmission lines, while `c` uses more accurate costs distinguishing between overhead and underwater sections and including inverter pairs). The setting `v1.25` will limit the total volume of line expansion to 25% of currently installed capacities weighted by individual line lengths. The setting `c1.25` will allow to build a transmission network that costs no more than 25 % more than the current system. Can be given per planning horizon, e.g. `{2030: v1.05, 2040: v1.1}`. With myopic foresight, the limit of each subsequent planning horizon is relative to the transmission capacities of the previous planning horizon. Per-horizon values are not supported for perfect foresight."
+          "description": "Limit on transmission expansion. The first part can be `v` (for setting a limit on line volume) or `c` (for setting a limit on line cost). The second part can be `opt` or a float bigger than one (e.g. 1.25). If `opt` is chosen line expansion is optimised according to its capital cost. The setting `v1.25` will limit the total volume of line expansion to 25% of currently installed capacities weighted by individual line lengths. The setting `c1.25` will allow to build a transmission network that costs no more than 25 % more than the current system. Can be given per planning horizon, e.g. `{2030: v1.05, 2040: v1.1}`. The limit covers AC lines only. In all foresight modes, the limit of a planning horizon is relative to the AC lines standing in that horizon (today's grid plus the AC line projects built by then). With myopic foresight, lines keep the capacity built in earlier horizons, so a later horizon cannot have a lower factor than an earlier horizon whose limit binds. With perfect foresight, each line has one entity per investment period, so line capacities can differ between periods."
         }
       }
     },
@@ -6587,12 +6587,28 @@
         },
         "new_link_capacity": {
           "default": "zero",
-          "description": "Whether to set the new link capacity to the provided capacity or set it to zero.",
+          "description": "Whether to set the new link capacity to the provided capacity or set it to zero. When the network is prepared for solving, DC link projects are set by `confirmed_status` either way.",
           "enum": [
             "zero",
             "keep"
           ],
           "type": "string"
+        },
+        "confirmed_status": {
+          "description": "Status of the DC link projects treated as confirmed. A confirmed DC link project is fixed to its project capacity. Any other DC link project can be expanded from zero up to its project capacity. DC links are not part of the transmission limit. In all foresight modes, a project is included from the first planning horizon at or after its build year. With myopic foresight, an unconfirmed DC link project can only be expanded in that planning horizon.",
+          "items": {
+            "enum": [
+              "under_construction",
+              "in_permitting",
+              "confirmed",
+              "planned_not_yet_permitting",
+              "under_consideration",
+              "in_planning",
+              "completed"
+            ],
+            "type": "string"
+          },
+          "type": "array"
         }
       }
     },
@@ -10622,7 +10638,7 @@
             }
           ],
           "default": "vopt",
-          "description": "Limit on transmission expansion. The first part can be `v` (for setting a limit on line volume) or `c` (for setting a limit on line cost). The second part can be `opt` or a float bigger than one (e.g. 1.25). If `opt` is chosen line expansion is optimised according to its capital cost (where the choice `v` only considers overhead costs for HVDC transmission lines, while `c` uses more accurate costs distinguishing between overhead and underwater sections and including inverter pairs). The setting `v1.25` will limit the total volume of line expansion to 25% of currently installed capacities weighted by individual line lengths. The setting `c1.25` will allow to build a transmission network that costs no more than 25 % more than the current system. Can be given per planning horizon, e.g. `{2030: v1.05, 2040: v1.1}`. With myopic foresight, the limit of each subsequent planning horizon is relative to the transmission capacities of the previous planning horizon. Per-horizon values are not supported for perfect foresight."
+          "description": "Limit on transmission expansion. The first part can be `v` (for setting a limit on line volume) or `c` (for setting a limit on line cost). The second part can be `opt` or a float bigger than one (e.g. 1.25). If `opt` is chosen line expansion is optimised according to its capital cost. The setting `v1.25` will limit the total volume of line expansion to 25% of currently installed capacities weighted by individual line lengths. The setting `c1.25` will allow to build a transmission network that costs no more than 25 % more than the current system. Can be given per planning horizon, e.g. `{2030: v1.05, 2040: v1.1}`. The limit covers AC lines only. In all foresight modes, the limit of a planning horizon is relative to the AC lines standing in that horizon (today's grid plus the AC line projects built by then). With myopic foresight, lines keep the capacity built in earlier horizons, so a later horizon cannot have a lower factor than an earlier horizon whose limit binds. With perfect foresight, each line has one entity per investment period, so line capacities can differ between periods."
         }
       }
     },
@@ -12168,12 +12184,28 @@
         },
         "new_link_capacity": {
           "default": "zero",
-          "description": "Whether to set the new link capacity to the provided capacity or set it to zero.",
+          "description": "Whether to set the new link capacity to the provided capacity or set it to zero. When the network is prepared for solving, DC link projects are set by `confirmed_status` either way.",
           "enum": [
             "zero",
             "keep"
           ],
           "type": "string"
+        },
+        "confirmed_status": {
+          "description": "Status of the DC link projects treated as confirmed. A confirmed DC link project is fixed to its project capacity. Any other DC link project can be expanded from zero up to its project capacity. DC links are not part of the transmission limit. In all foresight modes, a project is included from the first planning horizon at or after its build year. With myopic foresight, an unconfirmed DC link project can only be expanded in that planning horizon.",
+          "items": {
+            "enum": [
+              "under_construction",
+              "in_permitting",
+              "confirmed",
+              "planned_not_yet_permitting",
+              "under_consideration",
+              "in_planning",
+              "completed"
+            ],
+            "type": "string"
+          },
+          "type": "array"
         }
       }
     },

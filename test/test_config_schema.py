@@ -245,6 +245,31 @@ class TestKeepAssets:
             validate_config(cfg)
 
 
+@pytest.mark.parametrize(
+    ("enable", "skip", "valid"),
+    [
+        (True, ["upgraded_lines"], False),
+        (True, ["upgraded_links"], True),
+        (False, [], True),
+    ],
+)
+def test_transmission_projects_require_skipping_upgraded_links(
+    enable: bool, skip: list[str], valid: bool
+) -> None:
+    cfg = {"transmission_projects": {"enable": enable, "skip": skip}}
+    if valid:
+        validate_config(cfg)
+    else:
+        with pytest.raises(ValueError, match="upgraded_links"):
+            validate_config(cfg)
+
+
+def test_transmission_projects_reject_unknown_confirmed_status() -> None:
+    cfg = {"transmission_projects": {"confirmed_status": ["under construction"]}}
+    with pytest.raises(ValueError, match="confirmed_status"):
+        validate_config(cfg)
+
+
 def _load_config(path: str) -> dict:
     return yaml.safe_load(Path(path).read_text()) or {}
 

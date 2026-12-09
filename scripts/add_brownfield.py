@@ -5,7 +5,9 @@
 Carry optimised capacities from the previous planning horizon into the
 current network under myopic foresight.
 
-Transmission lines and DC links receive the previous optimum as lower bound.
+Transmission lines of the previous horizon receive their optimum as lower
+bound, and DC link candidates built up to the previous horizon are fixed to
+their optimum.
 Generators, links and stores from the previous solved network are copied over
 with fixed capacities, dropping assets that reach the end of their lifetime
 before the current horizon or fall below a capacity threshold, while assets
@@ -27,7 +29,6 @@ import pypsa
 import xarray as xr
 
 from scripts._helpers import (
-    get,
     get_snapshots,
 )
 from scripts.add_electricity import flatten
@@ -64,17 +65,6 @@ def add_brownfield(
         Threshold for removing assets with low capacity
     """
     logger.info(f"Preparing brownfield for the year {year}")
-
-    # electric transmission grid set optimised capacities of previous as minimum
-    n.lines.s_nom_min = n_p.lines.s_nom_opt
-    # Clamp s_nom_max to be at least s_nom_min to prevent solver infeasibility
-    # from floating-point differences between s_nom_opt and s_nom_max
-    n.lines.s_nom_max = n.lines.s_nom_max.clip(lower=n.lines.s_nom_min)
-    dc_i = n.links[n.links.carrier == "DC"].index
-    n.links.loc[dc_i, "p_nom_min"] = n_p.links.loc[dc_i, "p_nom_opt"]
-    n.links.loc[dc_i, "p_nom_max"] = n.links.loc[dc_i, "p_nom_max"].clip(
-        lower=n.links.loc[dc_i, "p_nom_min"]
-    )
 
     for c in n_p.components[["Link", "Generator", "Store"]]:
         if c.static.empty:
@@ -183,31 +173,30 @@ def add_brownfield(
             n.links.loc[gas_pipes_i, "p_nom_max"] = remaining_capacity
 
 
-def update_transmission_limit(n: pypsa.Network, transmission_limit: str) -> None:
+def fix_built_transmission(
+    n: pypsa.Network, n_p: pypsa.Network, previous_horizon: int
+) -> None:
     """
-    Set the transmission limit relative to the capacities of the previous horizon.
+    Carry the transmission built up to the previous horizon.
 
-    Parameters
-    ----------
-    n : pypsa.Network
-        Network with minimum capacities set to the previous horizon's optimum.
-    transmission_limit : str
-        Limit of the current horizon, e.g. `v1.1` or `copt`.
+    AC lines standing in the previous horizon keep their optimised capacity
+    as lower bound. A DC link candidate (see `prepare_network.fix_dc_links`)
+    is extendable in the horizon that contains its build year only. From then
+    on it keeps the capacity optimised in that horizon.
     """
-    kind, factor = transmission_limit[0], transmission_limit[1:] or "opt"
-    if factor == "opt":
-        return
+    lines = n.lines
+    built_lines = lines.index[lines.build_year <= previous_horizon]
+    lines.loc[built_lines, "s_nom_min"] = n_p.lines.loc[built_lines, "s_nom_opt"]
+    lines["s_nom_max"] = lines.s_nom_max.clip(lower=lines.s_nom_min)
 
-    dc_b = n.links.carrier == "DC"
-    n.lines["s_nom"] = n.lines[["s_nom", "s_nom_min"]].max(axis=1)
-    n.links.loc[dc_b, "p_nom"] = n.links.loc[dc_b, ["p_nom", "p_nom_min"]].max(axis=1)
-
-    col = "capital_cost" if kind == "c" else "length"
-    ref = (
-        n.lines.s_nom @ n.lines[col]
-        + n.links.loc[dc_b, "p_nom"] @ n.links.loc[dc_b, col]
-    )
-    n.global_constraints.loc[f"l{kind}_limit", "constant"] = float(factor) * ref
+    links = n.links
+    built = links.index[
+        (links.carrier == "DC")
+        & links.p_nom_extendable
+        & (links.build_year <= previous_horizon)
+    ]
+    links.loc[built, "p_nom"] = n_p.links.loc[built, "p_nom_opt"]
+    links.loc[built, "p_nom_extendable"] = False
 
 
 def disable_grid_expansion_if_limit_hit(n):
@@ -215,7 +204,7 @@ def disable_grid_expansion_if_limit_hit(n):
     Check if transmission expansion limit is already reached; then turn off.
 
     In particular, this function checks if the total transmission
-    capital cost or volume implied by s_nom_min and p_nom_min are
+    capital cost or volume implied by s_nom_min is
     numerically close to the respective global limit set in
     n.global_constraints. If so, the nominal capacities are set to the
     minimum and extendable is turned off; the corresponding global
@@ -227,17 +216,10 @@ def disable_grid_expansion_if_limit_hit(n):
 
         for name, glc in glcs.iterrows():
             total_expansion = (
-                (
-                    n.lines.query("s_nom_extendable")
-                    .eval(f"s_nom_min * {types[limit_type]}")
-                    .sum()
-                )
-                + (
-                    n.links.query("carrier == 'DC' and p_nom_extendable")
-                    .eval(f"p_nom_min * {types[limit_type]}")
-                    .sum()
-                )
-            ).sum()
+                n.lines.query("s_nom_extendable")
+                .eval(f"s_nom_min * {types[limit_type]}")
+                .sum()
+            )
 
             # Allow small numerical differences
             if np.abs(glc.constant - total_expansion) / glc.constant < 1e-6:
@@ -248,14 +230,6 @@ def disable_grid_expansion_if_limit_hit(n):
                 n.lines.loc[extendable_acs, "s_nom_extendable"] = False
                 n.lines.loc[extendable_acs, "s_nom"] = n.lines.loc[
                     extendable_acs, "s_nom_min"
-                ]
-
-                extendable_dcs = n.links.query(
-                    "carrier == 'DC' and p_nom_extendable"
-                ).index
-                n.links.loc[extendable_dcs, "p_nom_extendable"] = False
-                n.links.loc[extendable_dcs, "p_nom"] = n.links.loc[
-                    extendable_dcs, "p_nom_min"
                 ]
 
                 n.global_constraints.drop(name, inplace=True)
@@ -462,10 +436,10 @@ def main(
     if params.enable_ptes and params.dynamic_ptes_capacity:
         update_dynamic_ptes_capacity(n, n_previous, current_horizon)
 
-    logger.info(
-        f"Applying brownfield constraints from horizon {horizons[horizons.index(current_horizon) - 1]}"
-    )
+    previous_horizon = horizons[horizons.index(current_horizon) - 1]
+    logger.info(f"Applying brownfield constraints from horizon {previous_horizon}")
 
+    fix_built_transmission(n, n_previous, previous_horizon)
     add_brownfield(
         n,
         n_previous,
@@ -473,9 +447,6 @@ def main(
         h2_retrofit=params["h2_retrofit"],
         h2_retrofit_capacity_per_ch4=params["h2_retrofit_capacity_per_ch4"],
         capacity_threshold=params["capacity_threshold"],
-    )
-    update_transmission_limit(
-        n, get(params.electricity["transmission_limit"], current_horizon)
     )
     disable_grid_expansion_if_limit_hit(n)
 
