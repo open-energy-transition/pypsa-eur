@@ -7390,6 +7390,14 @@ def main(
             carriers=options.get("conventional_generation").keys(),
             component="generators",
         )
+        # existing plants are added as links in add_generation; drop the electricity
+        # generators kept for this purpose by add_electricity to avoid double counting
+        n.remove(
+            "Generator",
+            n.generators.index[
+                n.generators.carrier.isin(options["conventional_generation"].keys())
+            ],
+        )
     else:
         existing_capacities, existing_efficiencies = 0, None
 

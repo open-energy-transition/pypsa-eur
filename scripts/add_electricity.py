@@ -1233,7 +1233,18 @@ def main(
         sector_carriers = SECTOR_CARRIERS | (
             {"nuclear"} if foresight != "overnight" else set()
         )
-        conventional_carriers = sorted(set(conventional_carriers) - sector_carriers)
+        if params.sector.get("keep_existing_capacities", False):
+            # keep existing plants of sector: conventional_generation as generators;
+            # prepare_sector_network reads their capacities, converts them into
+            # links and removes the generators
+            keep_carriers = set(params.sector["conventional_generation"])
+            conventional_carriers = sorted(
+                set(conventional_carriers) - (sector_carriers - keep_carriers)
+            )
+        else:
+            conventional_carriers = sorted(
+                set(conventional_carriers) - sector_carriers
+            )
         extendable_carriers = {
             c: sorted(set(carriers) - sector_carriers)
             for c, carriers in extendable_carriers.items()
