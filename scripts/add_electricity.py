@@ -1242,9 +1242,7 @@ def main(
                 set(conventional_carriers) - (sector_carriers - keep_carriers)
             )
         else:
-            conventional_carriers = sorted(
-                set(conventional_carriers) - sector_carriers
-            )
+            conventional_carriers = sorted(set(conventional_carriers) - sector_carriers)
         extendable_carriers = {
             c: sorted(set(carriers) - sector_carriers)
             for c, carriers in extendable_carriers.items()
