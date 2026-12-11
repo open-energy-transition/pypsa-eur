@@ -181,7 +181,7 @@ class ElectricityConfig(BaseModel):
     )
     gaslimit: float | bool = Field(
         False,
-        description="Global gas usage limit.",
+        description="Limit on the fossil gas supply in MWh per year. Without sector coupling, this is the fuel of gas power plants; with sector coupling, the gas from fossil gas generators. Biogas and synthetic gas do not count.",
     )
     operational_reserve: _OperationalReserveConfig = Field(
         default_factory=_OperationalReserveConfig,
@@ -227,7 +227,7 @@ class ElectricityConfig(BaseModel):
             "waste",
             "biomass",
         ],
-        description="List of conventional power plants to include in the model from `resources/powerplants.csv`. If an included carrier is also listed in `extendable_carriers`, the capacity is taken as a lower bound.",
+        description="List of conventional power plants to include in the model from `resources/powerplants.csv`. If an included carrier is also listed in `extendable_carriers`, the capacity is taken as a lower bound. Sector-coupled models ignore OCGT, CCGT, oil, coal, lignite, biomass and waste here, because they add these technologies as links with fuel and emission tracking. With myopic or perfect foresight, they also ignore nuclear, which is added as links from uranium with its build years.",
     )
     renewable_carriers: list[str] = Field(
         default_factory=lambda: [

@@ -8,6 +8,7 @@ from functools import partial, lru_cache
 import os, sys, glob
 import requests
 
+import country_converter as coco
 import pandas as pd
 import json
 import yaml
@@ -128,18 +129,31 @@ def dynamic_getter(wildcards, keys, default):
     return navigate_config(config_with_scenario, keys, default)
 
 
-def config_provider(*keys, default=None):
+def config_provider(*keys, default=None, subset=None):
     """Dynamically provide config values based on 'run' -> 'name'.
+
+    With ``subset``, only the listed keys of the returned section are passed.
+    Changes to other keys of the section then do not trigger a rerun.
 
     Usage in Snakemake rules would look something like:
     params:
         my_param=config_provider("key1", "key2", default="some_default_value")
+        my_section=config_provider("key1", subset=["key2", "key3"])
     """
     # Using functools.partial to freeze certain arguments in our getter functions.
     if config["run"].get("scenarios", {}).get("enable", False):
-        return partial(dynamic_getter, keys=keys, default=default)
+        getter = partial(dynamic_getter, keys=keys, default=default)
     else:
-        return partial(static_getter, keys=keys, default=default)
+        getter = partial(static_getter, keys=keys, default=default)
+
+    if subset is None:
+        return getter
+
+    def select(wildcards):
+        section = getter(wildcards)
+        return {key: section[key] for key in subset}
+
+    return select
 
 
 def dataset_version(name: str, **dataset_config_overrides: str) -> pd.Series:
@@ -199,6 +213,14 @@ def dataset_version(name: str, **dataset_config_overrides: str) -> pd.Series:
     return dataset
 
 
+def atlite_threads(w):
+    return config_provider("atlite", "nprocesses", default=4)(w)
+
+
+def atlite_mem_mb(mb_per_thread):
+    return lambda w, threads: threads * mb_per_thread
+
+
 def solver_threads(w):
     solver_options = config_provider("solving", "solver_options")(w)
     option_set = config_provider("solving", "solver", "options")(w)
@@ -210,6 +232,14 @@ def solver_threads(w):
         or 4
     )
     return threads
+
+
+EU27 = set(coco.CountryConverter().EU27as("ISO2").ISO2)
+
+
+def without_eu27(w) -> bool:
+    """Whether the run has no EU27 country, so that all EU27 countries serve as reference."""
+    return not set(config_provider("countries")(w)) & EU27
 
 
 def input_custom_extra_functionality(w):
