@@ -435,14 +435,16 @@ def add_carrier_buses(
         nodes = vars(spatial)[carrier].nodes
     location = vars(spatial)[carrier].locations
 
-    # skip if carrier already exists
-    if carrier in n.carriers.index:
-        return
-
     if not isinstance(nodes, pd.Index):
         nodes = pd.Index(nodes)
 
-    n.add("Carrier", carrier)
+    # skip if the carrier buses already exist; the carrier itself may already be
+    # registered by add_electricity (e.g. 'coal', 'lignite' power plants)
+    if nodes.isin(n.buses.index).any():
+        return
+
+    if carrier not in n.carriers.index:
+        n.add("Carrier", carrier)
 
     unit = "MWh_LHV" if carrier == "gas" else "MWh_th"
 
@@ -7398,6 +7400,21 @@ def main(
                 n.generators.carrier.isin(options["conventional_generation"].keys())
             ],
         )
+        # also drop their carriers (as upstream remove_elec_base_techs does), so that
+        # fuel carriers with the same name ('coal', 'lignite') are created afresh by
+        # add_carrier_buses with their bus, store and supply generator
+        unused = [
+            c
+            for c in options["conventional_generation"].keys()
+            if c in n.carriers.index
+            and not any(
+                (comp.static.carrier == c).any()
+                for comp in n.components
+                if not comp.static.empty and "carrier" in comp.static
+                and comp.name != "Carrier"
+            )
+        ]
+        n.remove("Carrier", unused)
     else:
         existing_capacities, existing_efficiencies = 0, None
 
