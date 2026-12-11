@@ -7410,7 +7410,8 @@ def main(
             and not any(
                 (comp.static.carrier == c).any()
                 for comp in n.components
-                if not comp.static.empty and "carrier" in comp.static
+                if not comp.static.empty
+                and "carrier" in comp.static
                 and comp.name != "Carrier"
             )
         ]
