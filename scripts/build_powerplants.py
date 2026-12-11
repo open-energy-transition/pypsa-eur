@@ -222,6 +222,10 @@ if __name__ == "__main__":
         .replace({"Solid Biomass": "Bioenergy", "Biogas": "Bioenergy"})
     )
 
+    if snakemake.params.get("fill_missing_decommissioning_years", False):
+        # ppm heuristic: DateOut = max(DateIn, DateRetrofit) + lifetime per fuel type
+        ppl = ppl.powerplant.fill_missing_decommissioning_years()
+
     ppl_query = snakemake.params.powerplants_filter
     if isinstance(ppl_query, str):
         ppl.query(ppl_query, inplace=True)
